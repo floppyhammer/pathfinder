@@ -84,15 +84,15 @@ struct AlphaTiles {
 }
 
 // Bindings matched precisely with original order
-@group(0) @binding(8) var<uniform> bUniform: BUniform;
-@group(0) @binding(0) var<storage, read> bDrawMetadata: DrawMetadata;
-@group(0) @binding(1) var<storage, read> bClipMetadata: ClipMetadata;
-@group(0) @binding(2) var<storage, read> bBackdrops: Backdrops;
-@group(0) @binding(3) var<storage, read_write> bDrawTiles: DrawTiles;
-@group(0) @binding(4) var<storage, read> bClipTiles: ClipTiles;
-@group(0) @binding(5) var<storage, read_write> bZBuffer: ZBuffer;
-@group(0) @binding(6) var<storage, read_write> bFirstTileMap: FirstTileMap;
-@group(0) @binding(7) var<storage, read_write> bAlphaTiles: AlphaTiles;
+@group(0) @binding(0) var<uniform> bUniform: BUniform;
+@group(1) @binding(0) var<storage, read> bDrawMetadata: DrawMetadata;
+@group(1) @binding(1) var<storage, read> bClipMetadata: ClipMetadata;
+@group(1) @binding(2) var<storage, read> bBackdrops: Backdrops;
+@group(1) @binding(3) var<storage, read_write> bDrawTiles: DrawTiles;
+@group(1) @binding(4) var<storage, read> bClipTiles: ClipTiles;
+@group(1) @binding(5) var<storage, read_write> bZBuffer: ZBuffer;
+@group(1) @binding(6) var<storage, read_write> bFirstTileMap: FirstTileMap;
+@group(1) @binding(7) var<storage, read_write> bAlphaTiles: AlphaTiles;
 
 fn calculateTileIndex(bufferOffset: u32, tileRect: vec4<u32>, tileCoord: vec2<u32>) -> u32 {
     return bufferOffset + tileCoord.y * (tileRect.z - tileRect.x) + tileCoord.x;
@@ -209,8 +209,8 @@ fn cs_main(@builtin(global_invocation_id) gl_GlobalInvocationID: vec3<u32>) {
         }
 
         // Write to Z-buffer if necessary.
-        var tileCoord = vec2<i32>(i32(tileX), i32(tileY)) + bUniform.uFramebufferTileSize;
-        var tileMapIndex = i32(tileCoord.y) * bUniform.uFramebufferTileSize.x + i32(tileCoord.x);
+        var finalTileCoord = vec2<i32>(i32(tileX), i32(tileY)) + vec2<i32>(drawTileRect.xy);
+        var tileMapIndex = finalTileCoord.y * bUniform.uFramebufferTileSize.x + finalTileCoord.x;
 
         if (zWrite && drawTileBackdrop != 0 && drawAlphaTileIndex < 0) {
             atomicMax(&bZBuffer.iZBuffer[u32(tileMapIndex + FILL_INDIRECT_DRAW_PARAMS_SIZE)], i32(drawTileIndex));

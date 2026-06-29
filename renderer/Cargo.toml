@@ -13,7 +13,7 @@ d3d9 = []
 d3d11 = []
 ui = ["pathfinder_ui", "debug"]
 debug = []
-default = ["ui", "d3d9"]
+default = ["ui", "d3d9", "d3d11"]
 
 [dependencies]
 bitflags = "1.0"

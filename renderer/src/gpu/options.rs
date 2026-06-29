@@ -50,7 +50,7 @@ impl RendererMode {
     /// Creates a new `RendererMode` with a suitable API level for the given GPU device.
     #[inline]
     pub fn default_for_device(device: &Device) -> RendererMode {
-        RendererMode { level: RendererLevel::D3D9 }
+        RendererMode { level: RendererLevel::D3D11 }
     }
 }
 
@@ -68,7 +68,7 @@ impl Default for RendererOptions {
 impl RendererLevel {
     /// Returns a suitable renderer level for the given device.
     pub fn default_for_device(_device: &Device) -> RendererLevel {
-        RendererLevel::D3D9
+        RendererLevel::D3D11
     }
 }
 
