@@ -11,14 +11,17 @@
 //! A GPU compute-based renderer that uses functionality available in Direct3D 11.
 
 use crate::gpu::perf::TimeCategory;
-use crate::gpu::renderer::RendererCore;
+use crate::gpu::renderer::{
+    RendererCore, TEXTURE_METADATA_TEXTURE_HEIGHT, TEXTURE_METADATA_TEXTURE_WIDTH,
+};
 use crate::gpu_data::{AlphaTileD3D11, BackdropInfoD3D11, DiceMetadataD3D11, DrawTileBatchD3D11};
 use crate::gpu_data::{Fill, FirstTileD3D11, MicrolineD3D11, PathSource, PropagateMetadataD3D11};
 use crate::gpu_data::{SegmentIndicesD3D11, SegmentsD3D11, TileBatchDataD3D11, TileD3D11};
 use crate::gpu_data::{TileBatchTexture, TilePathInfoD3D11};
+use crate::tiles::{TILE_HEIGHT, TILE_WIDTH};
 use pathfinder_geometry::transform2d::Transform2F;
-use pathfinder_geometry::vector::Vector2F;
-use pathfinder_gpu::allocator::{BufferTag, GeneralBufferID, GpuMemoryAllocator};
+use pathfinder_geometry::vector::{Vector2F, Vector2I};
+use pathfinder_gpu::allocator::{BufferTag, GeneralBufferID, GpuMemoryAllocator, TextureID};
 use pathfinder_gpu::Device;
 use pathfinder_resources::ResourceLoader;
 use std::mem;
@@ -27,6 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use vec_map::VecMap;
 use wgpu::util::DeviceExt;
+use wgpu::BufferAddress;
 
 const FILL_INDIRECT_DRAW_PARAMS_INSTANCE_COUNT_INDEX: usize = 1;
 const FILL_INDIRECT_DRAW_PARAMS_ALPHA_TILE_COUNT_INDEX: usize = 4;
@@ -34,26 +38,26 @@ const FILL_INDIRECT_DRAW_PARAMS_SIZE: usize = 8;
 
 const BIN_INDIRECT_DRAW_PARAMS_MICROLINE_COUNT_INDEX: usize = 3;
 
-const LOAD_ACTION_CLEAR: i32 = 0;
-const LOAD_ACTION_LOAD: i32 = 1;
-
-const INITIAL_ALLOCATED_MICROLINE_COUNT: u32 = 1024 * 16;
-const INITIAL_ALLOCATED_FILL_COUNT: u32 = 1024 * 16;
-
 pub(crate) const BOUND_WORKGROUP_SIZE: u32 = 64;
 pub(crate) const DICE_WORKGROUP_SIZE: u32 = 64;
 pub(crate) const BIN_WORKGROUP_SIZE: u32 = 64;
 pub(crate) const PROPAGATE_WORKGROUP_SIZE: u32 = 64;
 pub(crate) const SORT_WORKGROUP_SIZE: u32 = 64;
 
+const LOAD_ACTION_CLEAR: i32 = 0;
+const LOAD_ACTION_LOAD: i32 = 1;
+
+const INITIAL_ALLOCATED_MICROLINE_COUNT: u32 = 1024 * 16;
+const INITIAL_ALLOCATED_FILL_COUNT: u32 = 1024 * 16;
+
 pub(crate) struct RendererD3D11 {
-    propagate_pipeline: wgpu::ComputePipeline,
-    fill_pipeline: wgpu::ComputePipeline,
-    tile_pipeline: wgpu::ComputePipeline,
-    bin_pipeline: wgpu::ComputePipeline,
     dice_pipeline: wgpu::ComputePipeline,
     bound_pipeline: wgpu::ComputePipeline,
+    bin_pipeline: wgpu::ComputePipeline,
+    propagate_pipeline: wgpu::ComputePipeline,
+    fill_pipeline: wgpu::ComputePipeline,
     sort_pipeline: wgpu::ComputePipeline,
+    tile_pipeline: wgpu::ComputePipeline,
 
     allocated_microline_count: u32,
     allocated_fill_count: u32,
@@ -63,30 +67,30 @@ pub(crate) struct RendererD3D11 {
 
 impl RendererD3D11 {
     pub(crate) fn new(core: &RendererCore, resources: &dyn ResourceLoader) -> RendererD3D11 {
-        let propagate_pipeline = core
-            .device
-            .create_compute_pipeline(resources, "d3d11/propagate");
-        let fill_pipeline = core.device.create_compute_pipeline(resources, "d3d11/fill");
-        let tile_pipeline = core.device.create_compute_pipeline(resources, "d3d11/tile");
-        let bin_pipeline = core.device.create_compute_pipeline(resources, "d3d11/bin");
         let dice_pipeline = core.device.create_compute_pipeline(resources, "d3d11/dice");
         let bound_pipeline = core
             .device
             .create_compute_pipeline(resources, "d3d11/bound");
+        let bin_pipeline = core.device.create_compute_pipeline(resources, "d3d11/bin");
+        let propagate_pipeline = core
+            .device
+            .create_compute_pipeline(resources, "d3d11/propagate");
+        let fill_pipeline = core.device.create_compute_pipeline(resources, "d3d11/fill");
         let sort_pipeline = core.device.create_compute_pipeline(resources, "d3d11/sort");
+        let tile_pipeline = core.device.create_compute_pipeline(resources, "d3d11/tile");
 
         RendererD3D11 {
-            propagate_pipeline,
-            fill_pipeline,
-            tile_pipeline,
-            bin_pipeline,
             dice_pipeline,
             bound_pipeline,
+            bin_pipeline,
+            propagate_pipeline,
+            fill_pipeline,
+            sort_pipeline,
+            tile_pipeline,
             allocated_fill_count: INITIAL_ALLOCATED_FILL_COUNT,
             allocated_microline_count: INITIAL_ALLOCATED_MICROLINE_COUNT,
             scene_buffers: SceneBuffers::new(),
             tile_batch_info: VecMap::<TileBatchInfoD3D11>::new(),
-            sort_pipeline,
         }
     }
 
@@ -110,8 +114,11 @@ impl RendererD3D11 {
         batch: &DrawTileBatchD3D11,
     ) {
         let tile_batch_id = batch.tile_batch_data.batch_id;
+
         self.prepare_tiles(core, &batch.tile_batch_data);
+
         let batch_info = self.tile_batch_info[tile_batch_id.0 as usize].clone();
+
         self.draw_tiles(
             core,
             batch_info.tiles_d3d11_buffer_id,
@@ -258,9 +265,10 @@ impl RendererD3D11 {
     }
 
     fn allocate_first_tile_map(&mut self, core: &mut RendererCore) -> GeneralBufferID {
+        let size = core.tile_size().area();
         core.allocator.allocate_general_buffer::<FirstTileD3D11>(
             &core.device,
-            core.tile_size().area() as u64,
+            size as u64,
             BufferTag("FirstTileD3D11"),
         )
     }
@@ -304,13 +312,15 @@ impl RendererD3D11 {
         #[repr(C)]
         #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
         struct BoundGlobals {
-            uPathCount: i32,
-            uTileCount: i32,
+            path_count: i32,
+            tile_count: i32,
+            _padding: [i32; 2],
         }
 
         let globals = BoundGlobals {
-            uPathCount: tile_path_info.len() as i32,
-            uTileCount: tile_count as i32,
+            path_count: tile_path_info.len() as i32,
+            tile_count: tile_count as i32,
+            _padding: [0; 2],
         };
 
         let globals_buffer =
@@ -322,32 +332,24 @@ impl RendererD3D11 {
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
 
-        let bind_group_0 = core
+        let bind_group = core
             .device
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Bound Bind Group 0"),
+                label: Some("Bound Bind Group"),
                 layout: &bound_pipeline.get_bind_group_layout(0),
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: globals_buffer.as_entire_binding(),
-                }],
-            });
-
-        let bind_group_1 = core
-            .device
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Bound Bind Group 1"),
-                layout: &bound_pipeline.get_bind_group_layout(1),
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: tile_path_info_buffer.slice(..).into(),
+                        resource: tile_path_info_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: tiles_buffer.slice(..).into(),
+                        resource: tiles_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: globals_buffer.as_entire_binding(),
                     },
                 ],
             });
@@ -366,8 +368,7 @@ impl RendererD3D11 {
             });
 
             compute_pass.set_pipeline(&bound_pipeline);
-            compute_pass.set_bind_group(0, &bind_group_0, &[]);
-            compute_pass.set_bind_group(1, &bind_group_1, &[]);
+            compute_pass.set_bind_group(0, &bind_group, &[]);
 
             let workgroup_count = (tile_count + BOUND_WORKGROUP_SIZE - 1) / BOUND_WORKGROUP_SIZE;
             compute_pass.dispatch_workgroups(workgroup_count, 1, 1);
@@ -474,26 +475,26 @@ impl RendererD3D11 {
         #[repr(C)]
         #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
         struct DiceGlobals {
-            uTransform: [f32; 4],
-            uTranslation: [f32; 2],
-            uPathCount: i32,
-            uLastBatchSegmentIndex: i32,
-            uMaxMicrolineCount: i32,
-            _padding: [u8; 4],
+            transform: [f32; 4],
+            translation: [f32; 2],
+            path_count: i32,
+            last_batch_segment_index: i32,
+            max_microline_count: i32,
+            _padding: [i32; 3],
         }
 
         let globals = DiceGlobals {
-            uTransform: [
+            transform: [
                 transform.matrix.0.x(),
                 transform.matrix.0.y(),
                 transform.matrix.0.z(),
                 transform.matrix.0.w(),
             ],
-            uTranslation: [transform.vector.0.x(), transform.vector.0.y()],
-            uPathCount: dice_metadata.len() as i32,
-            uLastBatchSegmentIndex: segment_count as i32,
-            uMaxMicrolineCount: self.allocated_microline_count as i32,
-            _padding: [0; 4],
+            translation: [transform.vector.0.x(), transform.vector.0.y()],
+            path_count: dice_metadata.len() as i32,
+            last_batch_segment_index: segment_count as i32,
+            max_microline_count: self.allocated_microline_count as i32,
+            _padding: [0; 3],
         };
 
         let globals_buffer =
@@ -507,14 +508,14 @@ impl RendererD3D11 {
 
         let indirect_params_buffer = core.device.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Dice Indirect Params"),
-            size: 16,
+            size: (FILL_INDIRECT_DRAW_PARAMS_SIZE * size_of::<i32>()) as BufferAddress,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
 
         let readback_buffer = core.device.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Dice Readback"),
-            size: 16,
+            size: (FILL_INDIRECT_DRAW_PARAMS_SIZE * size_of::<i32>()) as BufferAddress,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -582,7 +583,13 @@ impl RendererD3D11 {
             compute_pass.dispatch_workgroups(workgroup_count, 1, 1);
         }
 
-        encoder.copy_buffer_to_buffer(&indirect_params_buffer, 0, &readback_buffer, 0, 16);
+        encoder.copy_buffer_to_buffer(
+            &indirect_params_buffer,
+            0,
+            &readback_buffer,
+            0,
+            (FILL_INDIRECT_DRAW_PARAMS_SIZE * size_of::<i32>()) as u64,
+        );
         core.device.queue.submit(Some(encoder.finish()));
 
         core.stats.drawcall_count += 1;
@@ -596,7 +603,7 @@ impl RendererD3D11 {
             let mapped = Arc::new(AtomicBool::new(false));
             let mapped_clone = mapped.clone();
             readback_buffer
-                .slice(0..16)
+                .slice(0..32)
                 .map_async(wgpu::MapMode::Read, move |result| {
                     if result.is_ok() {
                         mapped_clone.store(true, Ordering::Release);
@@ -612,8 +619,8 @@ impl RendererD3D11 {
                     .poll(wgpu::PollType::wait_indefinitely())
                     .unwrap();
             }
-            let data = readback_buffer.slice(0..16).get_mapped_range();
-            let count = bytemuck::from_bytes::<[u32; 4]>(&data)
+            let data = readback_buffer.slice(0..32).get_mapped_range();
+            let count = bytemuck::from_bytes::<[u32; 8]>(&data)
                 [BIN_INDIRECT_DRAW_PARAMS_MICROLINE_COUNT_INDEX];
             drop(data);
             readback_buffer.unmap();
@@ -681,13 +688,15 @@ impl RendererD3D11 {
         #[repr(C)]
         #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
         struct BinGlobals {
-            uMicrolineCount: i32,
-            uMaxFillCount: i32,
+            microline_count: i32,
+            max_fill_count: i32,
+            _padding: [i32; 2],
         }
 
         let globals = BinGlobals {
-            uMicrolineCount: microlines_storage.count as i32,
-            uMaxFillCount: self.allocated_fill_count as i32,
+            microline_count: microlines_storage.count as i32,
+            max_fill_count: self.allocated_fill_count as i32,
+            _padding: [0, 2],
         };
 
         let globals_buffer =
@@ -843,13 +852,13 @@ impl RendererD3D11 {
         let tile_area = z_buffer_size.area() as usize;
         core.device.upload_to_buffer(
             z_buffer,
-            FILL_INDIRECT_DRAW_PARAMS_SIZE * mem::size_of::<i32>(),
+            (FILL_INDIRECT_DRAW_PARAMS_SIZE * size_of::<i32>()) as usize, // Needs this offset
             &vec![0i32; tile_area],
         );
 
         let z_readback_buffer = core.device.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Propagate Z Readback"),
-            size: 32,
+            size: (FILL_INDIRECT_DRAW_PARAMS_SIZE * size_of::<i32>()) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -876,7 +885,7 @@ impl RendererD3D11 {
 
         let clip_tile_buffer = match clip_buffer_ids {
             Some(clip_buffer_ids) => core.allocator.get_general_buffer(clip_buffer_ids.tiles),
-            None => tiles_d3d11_buffer,
+            None => propagate_metadata_storage_buffer, // Original is tiles_d3d11_buffer, but we cannot bind tiles_d3d11_buffer twice as different read/read_write mode
         };
 
         let mut timer_query = core
@@ -886,16 +895,16 @@ impl RendererD3D11 {
         #[repr(C)]
         #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
         struct PropagateGlobals {
-            uFramebufferTileSize: [i32; 2],
-            uColumnCount: i32,
-            uFirstAlphaTileIndex: i32,
+            framebuffer_tile_size: [i32; 2],
+            column_count: i32,
+            first_alpha_tile_index: i32,
         }
 
         let framebuffer_tile_size = core.framebuffer_tile_size().0;
         let globals = PropagateGlobals {
-            uFramebufferTileSize: [framebuffer_tile_size.x(), framebuffer_tile_size.y()],
-            uColumnCount: column_count as i32,
-            uFirstAlphaTileIndex: core.alpha_tile_count as i32,
+            framebuffer_tile_size: [framebuffer_tile_size.x(), framebuffer_tile_size.y()],
+            column_count: column_count as i32,
+            first_alpha_tile_index: core.alpha_tile_count as i32,
         };
 
         let globals_buffer =
@@ -1067,11 +1076,13 @@ impl RendererD3D11 {
         struct FillAlphaTileRange {
             start: i32,
             end: i32,
+            _padding: [i32; 2],
         }
 
         let alpha_tile_range = FillAlphaTileRange {
             start: propagate_tiles_info.alpha_tile_range.start as i32,
             end: propagate_tiles_info.alpha_tile_range.end as i32,
+            _padding: [0, 2],
         };
 
         let alpha_tile_range_buffer =
@@ -1097,19 +1108,19 @@ impl RendererD3D11 {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&mask_texture.view),
+                        resource: alpha_tile_range_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&area_lut_texture.view),
+                        resource: wgpu::BindingResource::TextureView(&mask_texture.view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&sampler),
+                        resource: wgpu::BindingResource::TextureView(&area_lut_texture.view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
-                        resource: alpha_tile_range_buffer.as_entire_binding(),
+                        resource: wgpu::BindingResource::Sampler(&sampler),
                     },
                 ],
             });
@@ -1138,8 +1149,10 @@ impl RendererD3D11 {
 
         let alpha_tile_count =
             propagate_tiles_info.alpha_tile_range.end - propagate_tiles_info.alpha_tile_range.start;
-        let workgroup_count_x = (alpha_tile_count + 255) / 256;
-        let workgroup_count_y = 1;
+
+        const MAX_X: u32 = 1 << 15; // 32768
+        let workgroup_count_x = std::cmp::min(alpha_tile_count, MAX_X);
+        let workgroup_count_y = (alpha_tile_count + MAX_X - 1) / MAX_X;
 
         let mut encoder =
             core.device
@@ -1196,11 +1209,13 @@ impl RendererD3D11 {
         #[repr(C)]
         #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
         struct SortGlobals {
-            uTileCount: i32,
+            tile_count: i32,
+            _padding: [i32; 3],
         }
 
         let globals = SortGlobals {
-            uTileCount: tile_count as i32,
+            tile_count,
+            _padding: [0; 3],
         };
 
         let globals_buffer =
@@ -1295,15 +1310,15 @@ impl RendererD3D11 {
         #[repr(C)]
         #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
         struct TileGlobals {
-            uClearColor: [f32; 4],
-            uLoadAction: i32,
+            clear_color: [f32; 4],
+            load_action: i32,
             _padding1: [i32; 3],
-            uTileSize: [f32; 2],
-            uTextureMetadataSize: [i32; 2],
-            uColorTextureSize0: [f32; 2],
-            uMaskTextureSize0: [f32; 2],
-            uFramebufferSize: [f32; 2],
-            uFramebufferTileSize: [i32; 2],
+            tile_size: [f32; 2],
+            texture_metadata_size: [f32; 2],
+            framebuffer_size: [f32; 2],
+            framebuffer_tile_size: [i32; 2],
+            mask_texture_size: [f32; 2],
+            color_texture_size: [f32; 2],
         }
 
         let clear_color = core.clear_color_for_draw_operation();
@@ -1317,26 +1332,38 @@ impl RendererD3D11 {
         let mask_texture = core.allocator.get_texture(mask_storage.texture_id);
 
         let framebuffer_tile_size = core.framebuffer_tile_size().0;
+        let gamma_lut_texture = core.allocator.get_texture(core.gamma_lut_texture_id);
+
+        let (color_texture, color_texture_size) = if let Some(info) = color_texture_0 {
+            let color_texture_page = core.texture_pages[&info.page];
+            let color_texture = core.allocator.get_texture(color_texture_page);
+            (color_texture, color_texture.size)
+        } else {
+            (gamma_lut_texture, gamma_lut_texture.size)
+        };
 
         let globals = TileGlobals {
-            uClearColor: match clear_color {
+            clear_color: match clear_color {
                 Some(c) => [c.r(), c.g(), c.b(), c.a()],
                 None => [0.0, 0.0, 0.0, 0.0],
             },
-            uLoadAction: load_action,
+            load_action,
             _padding1: [0; 3],
-            uTileSize: [
+            tile_size: [
                 crate::tiles::TILE_WIDTH as f32,
                 crate::tiles::TILE_HEIGHT as f32,
             ],
-            uTextureMetadataSize: [1024, 1024],
-            uColorTextureSize0: [1024.0, 1024.0],
-            uMaskTextureSize0: [mask_texture.size.x() as f32, mask_texture.size.y() as f32],
-            uFramebufferSize: [
+            texture_metadata_size: [
+                TEXTURE_METADATA_TEXTURE_WIDTH as f32,
+                TEXTURE_METADATA_TEXTURE_HEIGHT as f32,
+            ],
+            color_texture_size: [color_texture_size.x() as f32, color_texture_size.y() as f32],
+            mask_texture_size: [mask_texture.size.x() as f32, mask_texture.size.y() as f32],
+            framebuffer_size: [
                 draw_viewport.size().x() as f32,
                 draw_viewport.size().y() as f32,
             ],
-            uFramebufferTileSize: [framebuffer_tile_size.x(), framebuffer_tile_size.y()],
+            framebuffer_tile_size: [framebuffer_tile_size.x(), framebuffer_tile_size.y()],
         };
 
         let globals_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1369,7 +1396,6 @@ impl RendererD3D11 {
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let metadata_texture = core.allocator.get_texture(core.texture_metadata_texture_id);
-        let gamma_lut_texture = core.allocator.get_texture(core.gamma_lut_texture_id);
 
         let bind_group_2 = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Tile Bind Group 2"),
@@ -1381,7 +1407,7 @@ impl RendererD3D11 {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&mask_texture.view),
+                    resource: wgpu::BindingResource::TextureView(&color_texture.view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -1389,14 +1415,10 @@ impl RendererD3D11 {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&mask_texture.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
                     resource: wgpu::BindingResource::TextureView(&gamma_lut_texture.view),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 5,
+                    binding: 4,
                     resource: wgpu::BindingResource::Sampler(&sampler),
                 },
             ],

@@ -56,8 +56,8 @@ pub(crate) const MASK_TILES_DOWN: u32 = 256;
 const SQRT_2_PI_INV: f32 = 0.3989422804014327;
 
 const TEXTURE_METADATA_ENTRIES_PER_ROW: i32 = 128;
-const TEXTURE_METADATA_TEXTURE_WIDTH: i32 = TEXTURE_METADATA_ENTRIES_PER_ROW * 10;
-const TEXTURE_METADATA_TEXTURE_HEIGHT: i32 = 65536 / TEXTURE_METADATA_ENTRIES_PER_ROW;
+pub(crate) const TEXTURE_METADATA_TEXTURE_WIDTH: i32 = TEXTURE_METADATA_ENTRIES_PER_ROW * 10;
+pub(crate) const TEXTURE_METADATA_TEXTURE_HEIGHT: i32 = 65536 / TEXTURE_METADATA_ENTRIES_PER_ROW;
 
 pub(crate) const MASK_TEXTURE_WIDTH: i32 = TILE_WIDTH as i32 * MASK_TILES_ACROSS as i32;
 pub(crate) const MASK_TEXTURE_HEIGHT: i32 = TILE_HEIGHT as i32 / 4 * MASK_TILES_DOWN as i32;
@@ -173,7 +173,11 @@ impl RendererCore {
     }
 
     pub fn tile_size(&self) -> Vector2I {
-        Vector2I::new(TILE_WIDTH as i32, TILE_HEIGHT as i32)
+        let dest_texture = self
+            .allocator
+            .get_texture(self.intermediate_dest_texture_id);
+        let temp = dest_texture.size + Vector2I::new(TILE_WIDTH as i32 - 1, TILE_HEIGHT as i32 - 1);
+        Vector2I::new(temp.x() / TILE_WIDTH as i32, temp.y() / TILE_HEIGHT as i32)
     }
 
     pub fn framebuffer_tile_size(&self) -> Vector2I {

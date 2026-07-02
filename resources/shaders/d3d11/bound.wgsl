@@ -1,4 +1,5 @@
 // pathfinder/resources/shaders/d3d11/bound.wgsl
+//
 // Initializes the tile maps.
 
 struct Globals {
@@ -17,7 +18,7 @@ struct TilePathInfo {
     // w: color/ctrl/backdrop word
     data: array<vec4<u32>>,
 };
-@group(1) @binding(0) var<storage, read> bTilePathInfo: TilePathInfo;
+@group(0) @binding(0) var<storage, read> bTilePathInfo: TilePathInfo;
 
 struct Tiles {
     // [0]: next tile ID (initialized to -1)
@@ -26,7 +27,7 @@ struct Tiles {
     // [3]: color/ctrl/backdrop word
     data: array<u32>,
 };
-@group(1) @binding(1) var<storage, read_write> bTiles: Tiles;
+@group(0) @binding(1) var<storage, read_write> bTiles: Tiles;
 
 const TILE_FIELD_NEXT_TILE_ID: u32 = 0u;
 const TILE_FIELD_FIRST_FILL_ID: u32 = 1u;
@@ -66,7 +67,6 @@ fn cs_main(
 
     let packedTileRect = vec2<i32>(i32(pathInfo.x), i32(pathInfo.y));
 
-    // 原汁原味保留 16 位有符号整数打包解包的位移操作
     let tileRect = vec4<i32>(
         (packedTileRect.x << 16u) >> 16u,
         packedTileRect.x >> 16u,

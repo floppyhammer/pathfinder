@@ -1,21 +1,19 @@
 // pathfinder/resources/shaders/d3d11/dice.wgsl
+//
 // Chops lines and curves into microlines.
 
-struct TransformUniform {
+struct DiceUniform {
     uTransform: mat2x2<f32>,
     uTranslation: vec2<f32>,
-    uPad0: vec2<f32>,
-};
-
-struct BatchUniform {
     uPathCount: i32,
     uLastBatchSegmentIndex: i32,
     uMaxMicrolineCount: i32,
+    uPad0: i32,
     uPad1: i32,
+    uPad2: i32,
 };
 
-@group(0) @binding(5) var<uniform> uUniform0: TransformUniform;
-@group(0) @binding(6) var<uniform> uUniform1: BatchUniform;
+@group(0) @binding(0) var<uniform> uUniform0: DiceUniform;
 
 struct ComputeIndirectParams {
     // [0]: number of x workgroups (actually not used)
@@ -67,7 +65,7 @@ const MICROLINE_LENGTH: f32 = 16.0;
 
 /// Save the obtained microline.
 fn emitMicroline(microlineSegment: vec4<f32>, pathIndex: u32, outputMicrolineIndex: u32) {
-    if (outputMicrolineIndex >= u32(uUniform1.uMaxMicrolineCount)) {
+    if (outputMicrolineIndex >= u32(uUniform0.uMaxMicrolineCount)) {
         return;
     }
     // i16(-32768, 32768).
@@ -77,7 +75,7 @@ fn emitMicroline(microlineSegment: vec4<f32>, pathIndex: u32, outputMicrolineInd
     let microlineFractPixels = microlineSubpixels - microlinePixels * 256;
 
     // Pack.
-    bMicrolines.data[outputMicrolineIndex] = uvec4(
+    bMicrolines.data[outputMicrolineIndex] = vec4<u32>(
         (u32(microlinePixels.x) & 0xffffu) | (u32(microlinePixels.y) << 16u),
         (u32(microlinePixels.z) & 0xffffu) | (u32(microlinePixels.w) << 16u),
         u32(microlineFractPixels.x)        | (u32(microlineFractPixels.y) << 8u) |
@@ -150,13 +148,13 @@ fn cs_main(
 ) {
     // One path per thread.
     let batchSegmentIndex = global_id.x;
-    if (batchSegmentIndex >= u32(uUniform1.uLastBatchSegmentIndex)) {
+    if (batchSegmentIndex >= u32(uUniform0.uLastBatchSegmentIndex)) {
         return;
     }
 
     // Find the path index.
     var lowPathIndex = 0u;
-    var highPathIndex = u32(uUniform1.uPathCount);
+    var highPathIndex = u32(uUniform0.uPathCount);
     var iteration = 0;
 
     while (iteration < 1024 && lowPathIndex + 1u < highPathIndex) {

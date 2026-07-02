@@ -7,7 +7,7 @@ struct Uniforms {
     uPad1: i32,
     uPad2: i32,
 };
-@group(0) @binding(3) var<uniform> uniforms: Uniforms;
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
 
 struct Tiles {
     // [0]: next tile ID

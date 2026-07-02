@@ -7,7 +7,7 @@ struct Uniforms {
     uPad0: i32,
     uPad1: i32,
 };
-@group(0) @binding(6) var<uniform> uniforms: Uniforms;
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
 
 struct Microlines {
     data: array<vec4<u32>>,
@@ -74,12 +74,9 @@ fn computeTileIndexNoCheck(tileCoords: vec2<i32>, pathTileRect: vec4<i32>, pathT
 }
 
 fn computeTileOutcodes(tileCoords: vec2<i32>, pathTileRect: vec4<i32>) -> vec4<bool> {
-    return vec4<bool>(
-        tileCoords.x < pathTileRect.x,
-        tileCoords.y < pathTileRect.y,
-        tileCoords.x >= pathTileRect.z,
-        tileCoords.y >= pathTileRect.w
-    );
+    let less_than = tileCoords < pathTileRect.xy;
+    let greater_equal = tileCoords >= pathTileRect.zw;
+    return vec4<bool>(less_than, greater_equal);
 }
 
 fn computeTileIndex(
@@ -99,22 +96,28 @@ fn addFill(lineSegment: vec4<f32>, tileCoords: vec2<i32>, pathTileRect: vec4<i32
         return;
     }
 
-    // Clip line. If too narrow, cull.
-    let scaledLocalLine = vec4<u32>(vec4<i32>(round((lineSegment - vec4<f32>(tileCoords.xyxy * vec4<i32>(16).xyxy)) * 256.0)));
+    // 🎯 修复点：先保留有符号 i32 运算，防止负数亚像素坐标转换为 u32 时溢出破坏高 16 位位移
+    let localLineF32 = (lineSegment - vec4<f32>(f32(tileCoords.x * 16), f32(tileCoords.y * 16), f32(tileCoords.x * 16), f32(tileCoords.y * 16))) * 256.0;
+    let scaledLocalLine = vec4<i32>(round(localLineF32));
+
     if (scaledLocalLine.x == scaledLocalLine.z) {
         return;
     }
 
-    // Bump instance count.
+    // Bump instance count
     let fillIndex = atomicAdd(&bIndirectDrawParams.data[1], 1u);
 
-    // Fill out the link field, inserting into the linked list.
+    // Fill out the link field, inserting into the linked list
     let fillLink = atomicExchange(&bTiles.data[tileIndex * 4u + TILE_FIELD_FIRST_FILL_ID], fillIndex);
 
-    // Write fill.
+    // Write fill
     if (fillIndex < u32(uniforms.uMaxFillCount)) {
-        bFills.data[fillIndex * 3u + 0u] = (scaledLocalLine.x & 0xffffu) | (scaledLocalLine.y << 16u);
-        bFills.data[fillIndex * 3u + 1u] = (scaledLocalLine.z & 0xffffu) | (scaledLocalLine.w << 16u);
+        // 🎯 修复点：在打包合并最终无符号 Word 时再执行强制类型转换
+        let word0 = (u32(scaledLocalLine.x) & 0xffffu) | (u32(scaledLocalLine.y) << 16u);
+        let word1 = (u32(scaledLocalLine.z) & 0xffffu) | (u32(scaledLocalLine.w) << 16u);
+
+        bFills.data[fillIndex * 3u + 0u] = word0;
+        bFills.data[fillIndex * 3u + 1u] = word1;
         bFills.data[fillIndex * 3u + 2u] = fillLink;
     }
 }
@@ -172,22 +175,30 @@ fn cs_main(
     let pathBackdropOffset = u32(bMetadata.data[pathIndex * 3u + 2u].x);
 
     // Following is a straight port of `process_line_segment()`:
-    let tileSize = vec2<i32>(16, 16);
-    let tileLineSegment = vec4<i32>(floor(lineSegment / vec4<f32>(16.0)));
+    let tileSize = 16.0;
+    let tileLineSegment = vec4<i32>(floor(lineSegment / tileSize));
     let fromTileCoords = tileLineSegment.xy;
     let toTileCoords = tileLineSegment.zw;
 
     let vector_ = lineSegment.zw - lineSegment.xy;
+
     var tileStep = vec2<i32>(1, 1);
     if (vector_.x < 0.0) { tileStep.x = -1; }
     if (vector_.y < 0.0) { tileStep.y = -1; }
 
-    var xCrossingShift: i32 = 1; if (vector_.x < 0.0) { xCrossingShift = 0; }
-    var yCrossingShift: i32 = 1; if (vector_.y < 0.0) { yCrossingShift = 0; }
+    let xCrossingShift = select(1, 0, vector_.x < 0.0);
+    let yCrossingShift = select(1, 0, vector_.y < 0.0);
 
-    let firstTileCrossing = vec2<f32>(vec2<i32>(fromTileCoords + vec2<i32>(xCrossingShift, yCrossingShift)) * tileSize);
-    var tMax = (firstTileCrossing - lineSegment.xy) / vector_;
-    let tDelta = abs(vec2<f32>(tileSize) / vector_);
+    let firstTileCrossing = vec2<f32>(vec2<f32>(fromTileCoords + vec2<i32>(xCrossingShift, yCrossingShift)) * tileSize);
+
+    // 🎯 修复点：引入除零防护，如果分量为 0.0，赋予一个极小值避免产生 NaN
+    let safeVector = vec2<f32>(
+        select(vector_.x, 1e-6, abs(vector_.x) < 1e-6),
+        select(vector_.y, 1e-6, abs(vector_.y) < 1e-6)
+    );
+
+    var tMax = (firstTileCrossing - lineSegment.xy) / safeVector;
+    let tDelta = abs(vec2<f32>(tileSize, tileSize) / safeVector);
 
     var currentPosition = lineSegment.xy;
     var tileCoords = fromTileCoords;
@@ -217,18 +228,18 @@ fn cs_main(
         }
 
         let nextPosition = mix(lineSegment.xy, lineSegment.zw, vec2<f32>(nextT));
-
         let clippedLineSegment = vec4<f32>(currentPosition, nextPosition);
+
         addFill(clippedLineSegment, tileCoords, pathTileRect, pathTileOffset);
 
         // Add extra fills if necessary.
         var auxiliarySegment: vec4<f32>;
         var haveAuxiliarySegment = false;
         if (tileStep.y < 0 && nextStepDirection == STEP_DIRECTION_Y) {
-            auxiliarySegment = vec4<f32>(clippedLineSegment.zw, vec2<f32>(tileCoords * tileSize));
+            auxiliarySegment = vec4<f32>(clippedLineSegment.zw, vec2<f32>(f32(tileCoords.x) * tileSize, f32(tileCoords.y) * tileSize));
             haveAuxiliarySegment = true;
         } else if (tileStep.y > 0 && lastStepDirection == STEP_DIRECTION_Y) {
-            auxiliarySegment = vec4<f32>(vec2<f32>(tileCoords * tileSize), clippedLineSegment.xy);
+            auxiliarySegment = vec4<f32>(vec2<f32>(f32(tileCoords.x) * tileSize, f32(tileCoords.y) * tileSize), clippedLineSegment.xy);
             haveAuxiliarySegment = true;
         }
         if (haveAuxiliarySegment) {
