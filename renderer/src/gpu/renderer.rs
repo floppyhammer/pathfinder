@@ -584,7 +584,18 @@ impl Renderer {
     }
 
     pub fn dest_framebuffer_size_changed(&mut self) {
-        // TODO: Update intermediate framebuffer if necessary
+        let window_size = self.core.options.dest.window_size(&self.core.device);
+        self.core.allocator.free_texture(self.core.intermediate_dest_texture_id);
+        self.core.intermediate_dest_texture_id = self.core.allocator.allocate_texture(
+            &self.core.device,
+            window_size,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC,
+            TextureTag("IntermediateDest"),
+        );
     }
 
     pub fn disable_depth(&mut self) {

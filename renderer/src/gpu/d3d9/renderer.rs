@@ -709,6 +709,18 @@ impl RendererD3D9 {
         let mask_texture = core.allocator.get_texture(mask_storage.texture_id);
         let gamma_lut_texture = core.allocator.get_texture(core.gamma_lut_texture_id);
 
+        let (color_texture, _color_texture_size) = if let Some(info) = _color_texture_0 {
+            let color_texture_page = core.texture_pages[&info.page];
+            let color_texture = core.allocator.get_texture(color_texture_page);
+            (color_texture, color_texture.size)
+        } else {
+            (gamma_lut_texture, gamma_lut_texture.size)
+        };
+
+        let dest_texture = core
+            .allocator
+            .get_texture(core.intermediate_dest_texture_id);
+
         let bind_group_1 = core
             .device
             .device
@@ -726,16 +738,16 @@ impl RendererD3D9 {
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&z_buffer_texture.view),
-                    }, // Placeholder for ColorTexture
+                        resource: wgpu::BindingResource::TextureView(&color_texture.view),
+                    },
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: wgpu::BindingResource::TextureView(&mask_texture.view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&mask_texture.view),
-                    }, // Placeholder for DestTexture
+                        resource: wgpu::BindingResource::TextureView(&dest_texture.view),
+                    },
                     wgpu::BindGroupEntry {
                         binding: 5,
                         resource: wgpu::BindingResource::TextureView(&gamma_lut_texture.view),

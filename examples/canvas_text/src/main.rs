@@ -92,12 +92,16 @@ fn main() {
         adapter.get_info().backend.to_str().to_string(),
     );
 
+    // Get the real size of the window, taking HiDPI into account.
+    let physical_size = window.inner_size();
+    let framebuffer_size = vec2i(physical_size.width as i32, physical_size.height as i32);
+
     // Create a Pathfinder renderer.
     let resource_loader = FilesystemResourceLoader::locate();
     let level = RendererLevel::default_for_device(&pathfinder_device);
     let options = RendererOptions {
         background_color: Some(ColorF::white()),
-        dest: DestFramebuffer::full_window(window_size),
+        dest: DestFramebuffer::full_window(framebuffer_size),
         ..RendererOptions::default()
     };
     let mut renderer = Renderer::new(pathfinder_device, &resource_loader, level, options);
@@ -185,6 +189,7 @@ fn main() {
                         config.width = physical_size.width;
                         config.height = physical_size.height;
                         surface.configure(&device, &config);
+                        renderer.dest_framebuffer_size_changed();
                         window.request_redraw();
                     }
                 }
