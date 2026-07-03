@@ -912,6 +912,9 @@ impl Renderer {
         self.core.stats.gpu_bytes_allocated = self.core.allocator.bytes_allocated();
         self.core.stats.gpu_bytes_committed = self.core.allocator.bytes_committed();
 
+        #[cfg(feature = "d3d11")]
+        self.d3d11_renderer.end_frame(&mut self.core);
+
         if let Some(timer) = self.core.current_timer.take() {
             self.pending_timers.push_back(timer);
         }
