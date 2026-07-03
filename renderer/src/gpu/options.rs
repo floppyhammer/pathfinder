@@ -15,13 +15,6 @@ use pathfinder_geometry::rect::RectI;
 use pathfinder_geometry::vector::Vector2I;
 use pathfinder_gpu::{Device, Texture};
 
-/// Renderer options that can't be changed after the renderer is created.
-#[derive(Clone)]
-pub struct RendererMode {
-    /// The level of hardware features that the renderer will attempt to use.
-    pub level: RendererLevel,
-}
-
 /// Options that influence rendering that can be changed at runtime.
 pub struct RendererOptions {
     /// Where the rendering should go: either to the default framebuffer (i.e. screen) or to a
@@ -44,14 +37,6 @@ pub enum RendererLevel {
     D3D9,
     /// Direct3D 11/OpenGL 4.3/Metal/Vulkan/WebGPU compatibility. Bin, fill, and composite on GPU.
     D3D11,
-}
-
-impl RendererMode {
-    /// Creates a new `RendererMode` with a suitable API level for the given GPU device.
-    #[inline]
-    pub fn default_for_device(device: &Device) -> RendererMode {
-        RendererMode { level: RendererLevel::D3D11 }
-    }
 }
 
 impl Default for RendererOptions {

@@ -20,10 +20,10 @@ use crate::camera::Camera;
 use crate::concurrent::DemoExecutor;
 use crate::device::{GroundProgram, GroundVertexArray};
 use crate::ui::{DemoUIModel, DemoUIPresenter, ScreenshotInfo, ScreenshotType, UIAction};
-use crate::window::{Event, Keycode, DataPath, Window, WindowSize};
+use crate::window::{DataPath, Event, Keycode, Window, WindowSize};
 use clap::{App, Arg};
-use pathfinder_content::effects::DEFRINGING_KERNEL_CORE_GRAPHICS;
 use pathfinder_content::effects::PatternFilter;
+use pathfinder_content::effects::DEFRINGING_KERNEL_CORE_GRAPHICS;
 use pathfinder_content::effects::STEM_DARKENING_FACTORS;
 use pathfinder_content::outline::Outline;
 use pathfinder_content::pattern::Pattern;
@@ -32,11 +32,11 @@ use pathfinder_export::{Export, FileFormat};
 use pathfinder_geometry::rect::{RectF, RectI};
 use pathfinder_geometry::transform2d::Transform2F;
 use pathfinder_geometry::transform3d::Transform4F;
-use pathfinder_geometry::vector::{Vector2F, Vector2I, Vector4F, vec2f, vec2i};
-use pathfinder_gpu::{Device, Texture};
+use pathfinder_geometry::vector::{vec2f, vec2i, Vector2F, Vector2I, Vector4F};
+use pathfinder_gpu::Texture;
 use pathfinder_renderer::concurrent::scene_proxy::SceneProxy;
+use pathfinder_renderer::gpu::options::RendererOptions;
 use pathfinder_renderer::gpu::options::{DestFramebuffer, RendererLevel};
-use pathfinder_renderer::gpu::options::{RendererMode, RendererOptions};
 use pathfinder_renderer::gpu::renderer::{DebugUiPresenterInfo, Renderer};
 use pathfinder_renderer::options::{BuildOptions, RenderTransform};
 use pathfinder_renderer::paint::Paint;
@@ -136,7 +136,6 @@ impl<W> DemoApp<W> where W: Window {
             viewport,
             window_size: window_size.device_size(),
         };
-        let render_mode = RendererMode { level };
         let render_options = RendererOptions {
             dest: dest_framebuffer,
             background_color: None,
@@ -150,7 +149,7 @@ impl<W> DemoApp<W> where W: Window {
 
         let (mut scene, message) = content.render(viewport.size(), filter);
 
-        let renderer = Renderer::new(device, resources, render_mode, render_options);
+        let renderer = Renderer::new(device, resources, level, render_options);
 
         let scene_metadata = SceneMetadata::new_clipping_view_box(&mut scene,
                                                                   viewport.size());

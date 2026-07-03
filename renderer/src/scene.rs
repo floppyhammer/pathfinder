@@ -358,7 +358,7 @@ impl Scene {
         let listener = RenderCommandListener::new(Box::new(move |command| {
             commands_for_listener.lock().unwrap().push(command)
         }));
-        let mut sink = SceneSink::new(listener, renderer.mode().level);
+        let mut sink = SceneSink::new(listener, renderer.level());
         self.build(build_options, &mut sink, &executor);
         let mut commands = commands.lock().unwrap();
         mem::replace(&mut *commands, vec![])

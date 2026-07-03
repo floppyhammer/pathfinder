@@ -17,7 +17,7 @@ use crate::gpu::d3d11::renderer::RendererD3D11;
 use crate::gpu::d3d9::renderer::RendererD3D9;
 #[cfg(feature = "ui")]
 use crate::gpu::debug::DebugUiPresenter;
-use crate::gpu::options::{DestFramebuffer, RendererLevel, RendererMode, RendererOptions};
+use crate::gpu::options::{DestFramebuffer, RendererLevel, RendererOptions};
 use crate::gpu::perf::{PendingTimer, RenderStats, RenderTime, TimerQueryCache};
 use crate::gpu_data::{
     ColorCombineMode, RenderCommand, TextureLocation, TextureMetadataEntry, TexturePageDescriptor,
@@ -118,7 +118,7 @@ pub struct Renderer {
 
 pub(crate) struct RendererCore {
     pub(crate) device: Device,
-    pub(crate) mode: RendererMode,
+    pub(crate) level: RendererLevel,
     pub(crate) allocator: GpuMemoryAllocator,
     pub(crate) options: RendererOptions,
     pub(crate) timer_query_cache: TimerQueryCache,
@@ -189,7 +189,7 @@ impl RendererCore {
     }
 
     pub(crate) fn mask_texture_format(&self) -> wgpu::TextureFormat {
-        match self.mode.level {
+        match self.level {
             RendererLevel::D3D9 => wgpu::TextureFormat::Rgba16Float,
             RendererLevel::D3D11 => wgpu::TextureFormat::Rgba8Unorm,
         }
@@ -285,7 +285,7 @@ impl Renderer {
     pub fn new(
         device: Device,
         resources: &dyn ResourceLoader,
-        mode: RendererMode,
+        level: RendererLevel,
         options: RendererOptions,
     ) -> Renderer {
         let mut allocator = GpuMemoryAllocator::new();
@@ -368,7 +368,7 @@ impl Renderer {
 
         let mut core = RendererCore {
             device: device.clone(),
-            mode: mode.clone(),
+            level,
             allocator,
             options,
             timer_query_cache: TimerQueryCache::new(),
@@ -420,7 +420,7 @@ impl Renderer {
                 &device,
                 resources,
                 window_size,
-                mode.level,
+                level,
             )),
             #[cfg(feature = "ui")]
             last_stats: VecDeque::new(),
@@ -1011,8 +1011,8 @@ impl Renderer {
         }
     }
 
-    pub fn mode(&self) -> RendererMode {
-        RendererMode::default_for_device(&self.core.device)
+    pub fn level(&self) -> RendererLevel {
+        self.core.level
     }
 
     pub fn draw_render_target(&self) -> RenderTarget {
