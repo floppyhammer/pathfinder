@@ -34,8 +34,8 @@ use pathfinder_geometry::rect::RectI;
 use pathfinder_geometry::transform3d::Transform4F;
 use pathfinder_geometry::util;
 use pathfinder_geometry::vector::{vec2f, vec2i, Vector2I};
-use pathfinder_gpu::allocator::{BufferTag, GeneralBufferID};
-use pathfinder_gpu::allocator::{GpuMemoryAllocator, IndexBufferID, TextureID, TextureTag};
+use pathfinder_gpu::allocator::{BufferID, BufferTag};
+use pathfinder_gpu::allocator::{GpuMemoryAllocator, TextureID, TextureTag};
 use pathfinder_gpu::Device;
 use pathfinder_gpu::RenderTarget;
 use pathfinder_gpu::Texture;
@@ -44,7 +44,6 @@ use pathfinder_simd::default::{F32x2, F32x4};
 use std::collections::VecDeque;
 use std::time::Duration;
 use wgpu;
-use wgpu::util::DeviceExt;
 
 static QUAD_VERTEX_POSITIONS: [u16; 8] = [0, 0, 1, 0, 1, 1, 0, 1];
 static QUAD_VERTEX_INDICES: [u32; 6] = [0, 1, 3, 1, 2, 3];
@@ -123,8 +122,8 @@ pub(crate) struct RendererCore {
     pub(crate) allocator: GpuMemoryAllocator,
     pub(crate) options: RendererOptions,
     pub(crate) timer_query_cache: TimerQueryCache,
-    pub(crate) quad_vertex_positions_buffer_id: GeneralBufferID,
-    pub(crate) quad_vertex_indices_buffer_id: IndexBufferID,
+    pub(crate) quad_vertex_positions_buffer_id: BufferID,
+    pub(crate) quad_vertex_indices_buffer_id: BufferID,
     pub(crate) area_lut_texture_id: TextureID,
     pub(crate) gamma_lut_texture_id: TextureID,
     pub(crate) renderer_flags: RendererFlags,
@@ -291,24 +290,26 @@ impl Renderer {
     ) -> Renderer {
         let mut allocator = GpuMemoryAllocator::new();
 
-        let quad_vertex_positions_buffer_id = allocator.allocate_general_buffer::<u16>(
+        let quad_vertex_positions_buffer_id = allocator.allocate_buffer::<u16>(
             &device,
             QUAD_VERTEX_POSITIONS.len() as u64,
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             BufferTag("QuadVertexPositions"),
         );
         device.upload_to_buffer(
-            &allocator.get_general_buffer(quad_vertex_positions_buffer_id),
+            &allocator.get_buffer(quad_vertex_positions_buffer_id),
             0,
             &QUAD_VERTEX_POSITIONS,
         );
 
-        let quad_vertex_indices_buffer_id = allocator.allocate_index_buffer::<u32>(
+        let quad_vertex_indices_buffer_id = allocator.allocate_buffer::<u32>(
             &device,
             QUAD_VERTEX_INDICES.len() as u64,
+            wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             BufferTag("QuadVertexIndices"),
         );
         device.upload_to_buffer(
-            &allocator.get_index_buffer(quad_vertex_indices_buffer_id),
+            &allocator.get_buffer(quad_vertex_indices_buffer_id),
             0,
             &QUAD_VERTEX_INDICES,
         );
@@ -449,13 +450,13 @@ impl Renderer {
     pub fn quad_vertex_positions_buffer(&self) -> &wgpu::Buffer {
         self.core
             .allocator
-            .get_general_buffer(self.core.quad_vertex_positions_buffer_id)
+            .get_buffer(self.core.quad_vertex_positions_buffer_id)
     }
 
     pub fn quad_vertex_indices_buffer(&self) -> &wgpu::Buffer {
         self.core
             .allocator
-            .get_index_buffer(self.core.quad_vertex_indices_buffer_id)
+            .get_buffer(self.core.quad_vertex_indices_buffer_id)
     }
 
     /// Returns the intermediate destination texture that contains the rendered scene.
@@ -468,11 +469,11 @@ impl Renderer {
 
     /// Blit the intermediate destination texture to the given surface texture view.
     /// Uses the blit pipeline (blit.wgsl) to perform the copy via a render pass.
-    pub fn blit_to_surface(&self, surface_view: &wgpu::TextureView, surface_size: Vector2I) {
+    pub fn blit_to_surface(&mut self, surface_view: &wgpu::TextureView, surface_size: Vector2I) {
         let device = &self.core.device.device;
         let queue = &self.core.device.queue;
 
-        let intermediate_texture = self.intermediate_dest_texture();
+        let intermediate_texture = self.intermediate_dest_texture().clone();
         let intermediate_size = intermediate_texture.size;
 
         let globals_data = [
@@ -486,11 +487,15 @@ impl Renderer {
             0.0f32,
         ];
 
-        let globals_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Blit Globals"),
-            contents: bytemuck::cast_slice(&globals_data),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        let globals_buffer_id = self.core.allocator.allocate_buffer::<f32>(
+            &self.core.device,
+            globals_data.len() as u64,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            BufferTag("Blit Globals"),
+        );
+        let globals_buffer = self.core.allocator.get_buffer(globals_buffer_id);
+        self.core.device
+            .upload_to_buffer(globals_buffer, 0, &globals_data);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Blit Sampler"),
@@ -563,6 +568,7 @@ impl Renderer {
         }
 
         queue.submit(std::iter::once(encoder.finish()));
+        self.core.allocator.free_buffer(globals_buffer_id);
     }
 
     #[cfg(feature = "ui")]

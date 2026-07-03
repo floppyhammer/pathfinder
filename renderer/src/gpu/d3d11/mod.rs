@@ -1,6 +1,6 @@
 // pathfinder/renderer/src/gpu/d3d11/mod.rs
 //
-// Copyright © 2020 The Pathfinder Project Developers.
+// Copyright © 2026 The Pathfinder Project Developers.
 //
 // Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
 // http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
@@ -10,6 +10,6 @@
 
 //! A GPU compute-based renderer that uses functionality available in Direct3D 11.
 //! 
-//! This renderer supports OpenGL at least 4.3, OpenGL ES at least 3.1, and Metal of any version.
+//! This renderer uses wgpu.
 
 pub mod renderer;

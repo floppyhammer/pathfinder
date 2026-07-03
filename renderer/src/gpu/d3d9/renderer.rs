@@ -10,6 +10,7 @@
 
 //! A hybrid CPU-GPU renderer that only relies on functionality available in Direct3D 9.
 
+use crate::gpu::perf::TimeCategory;
 use crate::gpu::renderer::RendererCore;
 use crate::gpu::renderer::{MaskStorageFlags, MASK_TEXTURE_HEIGHT, MASK_TEXTURE_WIDTH};
 use crate::gpu_data::{Clip, DrawTileBatchD3D9, Fill, TileBatchTexture, TileObjectPrimitive};
@@ -21,10 +22,8 @@ use pathfinder_content::effects::BlendMode;
 use pathfinder_geometry::rect::RectI;
 use pathfinder_geometry::transform3d::Transform4F;
 use pathfinder_geometry::vector::{vec2i, Vector2I, Vector4F};
-use pathfinder_gpu::allocator::{BufferTag, GeneralBufferID, IndexBufferID, TextureID, TextureTag};
+use pathfinder_gpu::allocator::{BufferID, BufferTag, TextureID, TextureTag};
 use pathfinder_resources::ResourceLoader;
-use wgpu::util::DeviceExt;
-use crate::gpu::perf::TimeCategory;
 
 const MAX_FILLS_PER_BATCH: usize = 0x10000;
 
@@ -35,7 +34,7 @@ pub(crate) struct RendererD3D9 {
     // tile_clip_copy_pipeline: wgpu::RenderPipeline,
     // tile_clip_combine_pipeline: wgpu::RenderPipeline,
     // tile_copy_pipeline: wgpu::RenderPipeline,
-    quads_vertex_indices_buffer_id: Option<IndexBufferID>,
+    quads_vertex_indices_buffer_id: Option<BufferID>,
     quads_vertex_indices_length: usize,
 
     // Fills.
@@ -98,7 +97,7 @@ impl RendererD3D9 {
         //     let clip_buffer_info = self.upload_clip_tiles(core, &batch.clips);
         //     self.clip_tiles(core, &clip_buffer_info);
         //     core.allocator
-        //         .free_general_buffer(clip_buffer_info.clip_buffer_id);
+        //         .free_buffer(clip_buffer_info.clip_buffer_id);
         // }
 
         let tile_buffer = self.upload_tiles(core, &batch.tiles);
@@ -115,7 +114,7 @@ impl RendererD3D9 {
 
         core.allocator.free_texture(z_buffer_texture_id);
         core.allocator
-            .free_general_buffer(tile_buffer.tile_vertex_buffer_id);
+            .free_buffer(tile_buffer.tile_vertex_buffer_id);
     }
 
     fn upload_tiles(
@@ -123,14 +122,13 @@ impl RendererD3D9 {
         core: &mut RendererCore,
         tiles: &[TileObjectPrimitive],
     ) -> TileBufferD3D9 {
-        let tile_vertex_buffer_id = core
-            .allocator
-            .allocate_general_buffer::<TileObjectPrimitive>(
-                &core.device,
-                tiles.len() as u64,
-                BufferTag("TileD3D9"),
-            );
-        let tile_vertex_buffer = &core.allocator.get_general_buffer(tile_vertex_buffer_id);
+        let tile_vertex_buffer_id = core.allocator.allocate_buffer::<TileObjectPrimitive>(
+            &core.device,
+            tiles.len() as u64,
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            BufferTag("TileD3D9"),
+        );
+        let tile_vertex_buffer = &core.allocator.get_buffer(tile_vertex_buffer_id);
         core.device.upload_to_buffer(tile_vertex_buffer, 0, tiles);
         self.ensure_index_buffer(core, tiles.len());
 
@@ -158,17 +156,15 @@ impl RendererD3D9 {
         }
 
         if let Some(quads_vertex_indices_buffer_id) = self.quads_vertex_indices_buffer_id.take() {
-            core.allocator
-                .free_index_buffer(quads_vertex_indices_buffer_id);
+            core.allocator.free_buffer(quads_vertex_indices_buffer_id);
         }
-        let quads_vertex_indices_buffer_id = core.allocator.allocate_index_buffer::<u32>(
+        let quads_vertex_indices_buffer_id = core.allocator.allocate_buffer::<u32>(
             &core.device,
             indices.len() as u64,
+            wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             BufferTag("QuadsVertexIndicesD3D9"),
         );
-        let quads_vertex_indices_buffer = core
-            .allocator
-            .get_index_buffer(quads_vertex_indices_buffer_id);
+        let quads_vertex_indices_buffer = core.allocator.get_buffer(quads_vertex_indices_buffer_id);
         core.device
             .upload_to_buffer(quads_vertex_indices_buffer, 0, &indices);
         self.quads_vertex_indices_buffer_id = Some(quads_vertex_indices_buffer_id);
@@ -212,20 +208,20 @@ impl RendererD3D9 {
             fill_storage_info.fill_buffer_id,
             fill_storage_info.fill_count,
         );
-        core.allocator
-            .free_general_buffer(fill_storage_info.fill_buffer_id);
+        core.allocator.free_buffer(fill_storage_info.fill_buffer_id);
     }
 
     fn upload_buffered_fills(&mut self, core: &mut RendererCore) -> FillBufferInfoD3D9 {
         let buffered_fills = &mut self.buffered_fills;
         debug_assert!(!buffered_fills.is_empty());
 
-        let fill_buffer_id = core.allocator.allocate_general_buffer::<Fill>(
+        let fill_buffer_id = core.allocator.allocate_buffer::<Fill>(
             &core.device,
             MAX_FILLS_PER_BATCH as u64,
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             BufferTag("Fill"),
         );
-        let fill_vertex_buffer = core.allocator.get_general_buffer(fill_buffer_id);
+        let fill_vertex_buffer = core.allocator.get_buffer(fill_buffer_id);
         debug_assert!(buffered_fills.len() <= u32::MAX as usize);
         core.device
             .upload_to_buffer(fill_vertex_buffer, 0, &buffered_fills);
@@ -239,19 +235,28 @@ impl RendererD3D9 {
         }
     }
 
-    fn draw_fills(
-        &mut self,
-        core: &mut RendererCore,
-        fill_buffer_id: GeneralBufferID,
-        fill_count: u32,
-    ) {
-        let fill_vertex_buffer = core.allocator.get_general_buffer(fill_buffer_id);
+    fn draw_fills(&mut self, core: &mut RendererCore, fill_buffer_id: BufferID, fill_count: u32) {
+        #[repr(C)]
+        #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+        struct FillGlobals {
+            tile_size: [f32; 2],
+            mask_size: [f32; 2],
+        }
+
+        let globals_buffer_id = core.allocator.allocate_buffer::<FillGlobals>(
+            &core.device,
+            1,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            BufferTag("Fill Globals D3D9"),
+        );
+
+        let fill_vertex_buffer = core.allocator.get_buffer(fill_buffer_id);
         let quad_vertex_positions_buffer = core
             .allocator
-            .get_general_buffer(core.quad_vertex_positions_buffer_id);
+            .get_buffer(core.quad_vertex_positions_buffer_id);
         let quad_vertex_indices_buffer = core
             .allocator
-            .get_index_buffer(core.quad_vertex_indices_buffer_id);
+            .get_buffer(core.quad_vertex_indices_buffer_id);
 
         let area_lut_texture = core.allocator.get_texture(core.area_lut_texture_id);
 
@@ -276,13 +281,6 @@ impl RendererD3D9 {
             .start_timing_draw_call(&core.device, &core.options);
 
         // Prepare uniforms
-        #[repr(C)]
-        #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-        struct FillGlobals {
-            tile_size: [f32; 2],
-            mask_size: [f32; 2],
-        }
-
         let globals = FillGlobals {
             tile_size: [TILE_WIDTH as f32, TILE_HEIGHT as f32],
             mask_size: [
@@ -291,14 +289,8 @@ impl RendererD3D9 {
             ],
         };
 
-        let globals_buffer =
-            core.device
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Fill Globals"),
-                    contents: bytemuck::cast_slice(&[globals]),
-                    usage: wgpu::BufferUsages::UNIFORM,
-                });
+        let globals_buffer = core.allocator.get_buffer(globals_buffer_id);
+        core.device.upload_to_buffer(globals_buffer, 0, &[globals]);
 
         let area_lut_view = &area_lut_texture.view;
         let sampler = core
@@ -382,6 +374,8 @@ impl RendererD3D9 {
 
         core.device.queue.submit(Some(encoder.finish()));
 
+        core.allocator.free_buffer(globals_buffer_id);
+
         core.stats.drawcall_count += 1;
         core.finish_timing_draw_call(&mut timer_query);
         core.current_timer
@@ -428,13 +422,13 @@ impl RendererD3D9 {
     //         .create_sampler(&wgpu::SamplerDescriptor::default());
     //     let clip_buffer = core
     //         .allocator
-    //         .get_general_buffer(clip_buffer_info.clip_buffer_id);
+    //         .get_buffer(clip_buffer_info.clip_buffer_id);
     //     let quad_vertex_positions_buffer = core
     //         .allocator
-    //         .get_general_buffer(core.quad_vertex_positions_buffer_id);
+    //         .get_buffer(core.quad_vertex_positions_buffer_id);
     //     let quad_vertex_indices_buffer = core
     //         .allocator
-    //         .get_index_buffer(core.quad_vertex_indices_buffer_id);
+    //         .get_buffer(core.quad_vertex_indices_buffer_id);
     //
     //     // 1. Copy tiles
     //     {
@@ -597,12 +591,13 @@ impl RendererD3D9 {
     }
 
     fn upload_clip_tiles(&mut self, core: &mut RendererCore, clips: &[Clip]) -> ClipBufferInfo {
-        let clip_buffer_id = core.allocator.allocate_general_buffer::<Clip>(
+        let clip_buffer_id = core.allocator.allocate_buffer::<Clip>(
             &core.device,
             clips.len() as u64,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             BufferTag("ClipD3D9"),
         );
-        let clip_buffer = core.allocator.get_general_buffer(clip_buffer_id);
+        let clip_buffer = core.allocator.get_buffer(clip_buffer_id);
         core.device.upload_to_buffer(clip_buffer, 0, clips);
         ClipBufferInfo {
             clip_buffer_id,
@@ -614,7 +609,7 @@ impl RendererD3D9 {
         &mut self,
         core: &mut RendererCore,
         tile_count: u32,
-        tile_vertex_buffer_id: GeneralBufferID,
+        tile_vertex_buffer_id: BufferID,
         _color_texture_0: Option<TileBatchTexture>,
         _blend_mode: BlendMode,
         z_buffer_texture_id: TextureID,
@@ -642,6 +637,13 @@ impl RendererD3D9 {
             framebuffer_size: [f32; 2],
             transform: [f32; 16],
         }
+
+        let globals_buffer_id = core.allocator.allocate_buffer::<TileGlobals>(
+            &core.device,
+            1,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            BufferTag("Tile Globals D3D9"),
+        );
 
         let transform = self.tile_transform(core);
         let draw_viewport = core.draw_viewport();
@@ -683,11 +685,8 @@ impl RendererD3D9 {
             ],
         };
 
-        let globals_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Tile Globals"),
-            contents: bytemuck::cast_slice(&[globals]),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let globals_buffer = core.allocator.get_buffer(globals_buffer_id);
+        core.device.upload_to_buffer(globals_buffer, 0, &[globals]);
 
         // 2. Create Bind Groups
         let bind_group_0 = core
@@ -790,13 +789,13 @@ impl RendererD3D9 {
             render_pass.set_bind_group(0, &bind_group_0, &[]);
             render_pass.set_bind_group(1, &bind_group_1, &[]);
 
-            let tile_vertex_buffer = core.allocator.get_general_buffer(tile_vertex_buffer_id);
+            let tile_vertex_buffer = core.allocator.get_buffer(tile_vertex_buffer_id);
             let quad_vertex_positions_buffer = core
                 .allocator
-                .get_general_buffer(core.quad_vertex_positions_buffer_id);
+                .get_buffer(core.quad_vertex_positions_buffer_id);
             let quad_vertex_indices_buffer = core
                 .allocator
-                .get_index_buffer(core.quad_vertex_indices_buffer_id);
+                .get_buffer(core.quad_vertex_indices_buffer_id);
 
             render_pass.set_vertex_buffer(0, quad_vertex_positions_buffer.slice(..));
             render_pass.set_vertex_buffer(1, tile_vertex_buffer.slice(..));
@@ -831,7 +830,7 @@ impl RendererD3D9 {
         &mut self,
         core: &mut RendererCore,
         _tile_count: u32,
-        _vertex_buffer_id: GeneralBufferID,
+        _vertex_buffer_id: BufferID,
     ) {
         core.stats.drawcall_count += 1;
     }
@@ -855,21 +854,21 @@ impl RendererD3D9 {
 #[derive(Clone)]
 pub(crate) struct TileBatchInfoD3D9 {
     pub(crate) tile_count: u32,
-    pub(crate) z_buffer_id: GeneralBufferID,
-    _tile_vertex_buffer_id: GeneralBufferID,
+    pub(crate) z_buffer_id: BufferID,
+    _tile_vertex_buffer_id: BufferID,
 }
 
 #[derive(Clone)]
 struct FillBufferInfoD3D9 {
-    fill_buffer_id: GeneralBufferID,
+    fill_buffer_id: BufferID,
     fill_count: u32,
 }
 
 struct TileBufferD3D9 {
-    tile_vertex_buffer_id: GeneralBufferID,
+    tile_vertex_buffer_id: BufferID,
 }
 
 struct ClipBufferInfo {
-    clip_buffer_id: GeneralBufferID,
+    clip_buffer_id: BufferID,
     clip_count: u32,
 }

@@ -1,6 +1,6 @@
 // pathfinder/gpu/src/gpu/allocator.rs
 //
-// Copyright © 2020 The Pathfinder Project Developers.
+// Copyright © 2026 The Pathfinder Project Developers.
 //
 // Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
 // http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
@@ -15,7 +15,6 @@ use fxhash::FxHashMap;
 use instant::Instant;
 use pathfinder_geometry::vector::Vector2I;
 use std::collections::VecDeque;
-use std::mem;
 
 // Everything above 16 MB is allocated exactly.
 const MAX_BUFFER_SIZE_CLASS: u64 = 16 * 1024 * 1024;
@@ -31,12 +30,10 @@ const DECAY_TIME: f32 = 0.250;
 const MAX_FRAMES_IN_FLIGHT: u64 = 3;
 
 pub struct GpuMemoryAllocator {
-    general_buffers_in_use: FxHashMap<GeneralBufferID, BufferAllocation>,
-    index_buffers_in_use: FxHashMap<IndexBufferID, BufferAllocation>,
+    buffers_in_use: FxHashMap<BufferID, BufferAllocation>,
     textures_in_use: FxHashMap<TextureID, TextureAllocation>,
     free_objects: VecDeque<FreeObject>,
-    next_general_buffer_id: GeneralBufferID,
-    next_index_buffer_id: IndexBufferID,
+    next_buffer_id: BufferID,
     next_texture_id: TextureID,
     bytes_committed: u64,
     bytes_allocated: u64,
@@ -45,7 +42,7 @@ pub struct GpuMemoryAllocator {
 
 struct BufferAllocation {
     buffer: wgpu::Buffer,
-    size: u64,
+    descriptor: BufferDescriptor,
     tag: BufferTag,
 }
 
@@ -62,18 +59,20 @@ struct FreeObject {
 }
 
 enum FreeObjectKind {
-    GeneralBuffer {
-        id: GeneralBufferID,
-        allocation: BufferAllocation,
-    },
-    IndexBuffer {
-        id: IndexBufferID,
+    Buffer {
+        id: BufferID,
         allocation: BufferAllocation,
     },
     Texture {
         id: TextureID,
         allocation: TextureAllocation,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BufferDescriptor {
+    pub size: u64,
+    pub usage: wgpu::BufferUsages,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -84,13 +83,8 @@ pub struct TextureDescriptor {
     usage: wgpu::TextureUsages,
 }
 
-// Vertex or storage buffers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct GeneralBufferID(pub u64);
-
-// Index buffers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct IndexBufferID(pub u64);
+pub struct BufferID(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TextureID(pub u64);
@@ -106,12 +100,10 @@ pub struct TextureTag(pub &'static str);
 impl GpuMemoryAllocator {
     pub fn new() -> GpuMemoryAllocator {
         GpuMemoryAllocator {
-            general_buffers_in_use: FxHashMap::default(),
-            index_buffers_in_use: FxHashMap::default(),
+            buffers_in_use: FxHashMap::default(),
             textures_in_use: FxHashMap::default(),
             free_objects: VecDeque::new(),
-            next_general_buffer_id: GeneralBufferID(0),
-            next_index_buffer_id: IndexBufferID(0),
+            next_buffer_id: BufferID(0),
             next_texture_id: TextureID(0),
             bytes_committed: 0,
             bytes_allocated: 0,
@@ -123,135 +115,65 @@ impl GpuMemoryAllocator {
         self.current_frame += 1;
     }
 
-    pub fn allocate_general_buffer<T>(
+    pub fn allocate_buffer<T>(
         &mut self,
         device: &Device,
-        size: u64,
+        count: u64,
+        usage: wgpu::BufferUsages,
         tag: BufferTag,
-    ) -> GeneralBufferID {
-        let mut byte_size = size * size_of::<T>() as u64;
+    ) -> BufferID {
+        let mut byte_size = count * size_of::<T>() as u64;
         if byte_size < MAX_BUFFER_SIZE_CLASS {
             byte_size = byte_size.next_power_of_two();
         }
+
+        let match_descriptor = BufferDescriptor {
+            size: byte_size,
+            usage,
+        };
 
         for free_object_index in 0..self.free_objects.len() {
             match self.free_objects[free_object_index] {
                 FreeObject {
                     frame,
-                    kind: FreeObjectKind::GeneralBuffer { ref allocation, .. },
+                    kind: FreeObjectKind::Buffer { ref allocation, .. },
                     ..
-                } if allocation.size == byte_size
+                } if allocation.descriptor == match_descriptor
                     && self.current_frame - frame >= MAX_FRAMES_IN_FLIGHT => {}
                 _ => continue,
             }
 
             let (id, mut allocation) = match self.free_objects.remove(free_object_index) {
                 Some(FreeObject {
-                    kind: FreeObjectKind::GeneralBuffer { id, allocation },
+                    kind: FreeObjectKind::Buffer { id, allocation },
                     ..
                 }) => (id, allocation),
                 _ => unreachable!(),
             };
 
             allocation.tag = tag;
-            self.bytes_committed += allocation.size;
-            self.general_buffers_in_use.insert(id, allocation);
+            self.bytes_committed += allocation.descriptor.size;
+            self.buffers_in_use.insert(id, allocation);
             return id;
         }
 
-        let buffer = device.create_buffer(
-            byte_size,
-            wgpu::BufferUsages::VERTEX
-                | wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::UNIFORM
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-        );
+        let buffer = device.create_buffer(byte_size, usage);
 
-        let id = self.next_general_buffer_id;
-        self.next_general_buffer_id.0 += 1;
+        let id = self.next_buffer_id;
+        self.next_buffer_id.0 += 1;
 
         debug!(
-            "mapping general buffer: {:?} {} ({}x{}) {:?}",
+            "mapping buffer: {:?} {} {:?}",
             id,
             byte_size,
-            size,
-            size_of::<T>(),
             tag
         );
 
-        self.general_buffers_in_use.insert(
+        self.buffers_in_use.insert(
             id,
             BufferAllocation {
                 buffer,
-                size: byte_size,
-                tag,
-            },
-        );
-        self.bytes_allocated += byte_size;
-        self.bytes_committed += byte_size;
-
-        id
-    }
-
-    pub fn allocate_index_buffer<T>(
-        &mut self,
-        device: &Device,
-        size: u64,
-        tag: BufferTag,
-    ) -> IndexBufferID {
-        let mut byte_size = size * mem::size_of::<T>() as u64;
-        if byte_size < MAX_BUFFER_SIZE_CLASS {
-            byte_size = byte_size.next_power_of_two();
-        }
-
-        for free_object_index in 0..self.free_objects.len() {
-            match self.free_objects[free_object_index] {
-                FreeObject {
-                    frame,
-                    kind: FreeObjectKind::IndexBuffer { ref allocation, .. },
-                    ..
-                } if allocation.size == byte_size
-                    && self.current_frame - frame >= MAX_FRAMES_IN_FLIGHT => {}
-                _ => continue,
-            }
-
-            let (id, mut allocation) = match self.free_objects.remove(free_object_index) {
-                Some(FreeObject {
-                    kind: FreeObjectKind::IndexBuffer { id, allocation },
-                    ..
-                }) => (id, allocation),
-                _ => unreachable!(),
-            };
-
-            allocation.tag = tag;
-            self.bytes_committed += allocation.size;
-            self.index_buffers_in_use.insert(id, allocation);
-            return id;
-        }
-
-        let buffer = device.create_buffer(
-            byte_size,
-            wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-        );
-
-        let id = self.next_index_buffer_id;
-        self.next_index_buffer_id.0 += 1;
-
-        debug!(
-            "mapping index buffer: {:?} {} ({}x{}) {:?}",
-            id,
-            byte_size,
-            size,
-            mem::size_of::<T>(),
-            tag
-        );
-
-        self.index_buffers_in_use.insert(
-            id,
-            BufferAllocation {
-                buffer,
-                size: byte_size,
+                descriptor: match_descriptor,
                 tag,
             },
         );
@@ -334,18 +256,11 @@ impl GpuMemoryAllocator {
             match self.free_objects.pop_front() {
                 None => break,
                 Some(FreeObject {
-                    kind: FreeObjectKind::GeneralBuffer { allocation, .. },
+                    kind: FreeObjectKind::Buffer { allocation, .. },
                     ..
                 }) => {
-                    debug!("purging general buffer: {}", allocation.size);
-                    self.bytes_allocated -= allocation.size;
-                }
-                Some(FreeObject {
-                    kind: FreeObjectKind::IndexBuffer { allocation, .. },
-                    ..
-                }) => {
-                    debug!("purging index buffer: {}", allocation.size);
-                    self.bytes_allocated -= allocation.size;
+                    debug!("purging buffer: {}", allocation.descriptor.size);
+                    self.bytes_allocated -= allocation.descriptor.size;
                 }
                 Some(FreeObject {
                     kind: FreeObjectKind::Texture { allocation, .. },
@@ -358,29 +273,16 @@ impl GpuMemoryAllocator {
         }
     }
 
-    pub fn free_general_buffer(&mut self, id: GeneralBufferID) {
+    pub fn free_buffer(&mut self, id: BufferID) {
         let allocation = self
-            .general_buffers_in_use
+            .buffers_in_use
             .remove(&id)
-            .expect("Attempted to free unallocated general buffer!");
-        self.bytes_committed -= allocation.size;
+            .expect("Attempted to free unallocated buffer!");
+        self.bytes_committed -= allocation.descriptor.size;
         self.free_objects.push_back(FreeObject {
             timestamp: Instant::now(),
             frame: self.current_frame,
-            kind: FreeObjectKind::GeneralBuffer { id, allocation },
-        });
-    }
-
-    pub fn free_index_buffer(&mut self, id: IndexBufferID) {
-        let allocation = self
-            .index_buffers_in_use
-            .remove(&id)
-            .expect("Attempted to free unallocated index buffer!");
-        self.bytes_committed -= allocation.size;
-        self.free_objects.push_back(FreeObject {
-            timestamp: Instant::now(),
-            frame: self.current_frame,
-            kind: FreeObjectKind::IndexBuffer { id, allocation },
+            kind: FreeObjectKind::Buffer { id, allocation },
         });
     }
 
@@ -398,12 +300,8 @@ impl GpuMemoryAllocator {
         });
     }
 
-    pub fn get_general_buffer(&self, id: GeneralBufferID) -> &wgpu::Buffer {
-        &self.general_buffers_in_use[&id].buffer
-    }
-
-    pub fn get_index_buffer(&self, id: IndexBufferID) -> &wgpu::Buffer {
-        &self.index_buffers_in_use[&id].buffer
+    pub fn get_buffer(&self, id: BufferID) -> &wgpu::Buffer {
+        &self.buffers_in_use[&id].buffer
     }
 
     pub fn get_texture(&self, id: TextureID) -> &Texture {
@@ -425,25 +323,14 @@ impl GpuMemoryAllocator {
         println!("GPU memory dump");
         println!("---------------");
 
-        println!("General buffers:");
-        let mut ids: Vec<GeneralBufferID> = self.general_buffers_in_use.keys().cloned().collect();
+        println!("Buffers:");
+        let mut ids: Vec<BufferID> = self.buffers_in_use.keys().cloned().collect();
         ids.sort();
         for id in ids {
-            let allocation = &self.general_buffers_in_use[&id];
+            let allocation = &self.buffers_in_use[&id];
             println!(
-                "id {:?}: {:?} ({:?} B)",
-                id, allocation.tag, allocation.size
-            );
-        }
-
-        println!("Index buffers:");
-        let mut ids: Vec<IndexBufferID> = self.index_buffers_in_use.keys().cloned().collect();
-        ids.sort();
-        for id in ids {
-            let allocation = &self.index_buffers_in_use[&id];
-            println!(
-                "id {:?}: {:?} ({:?} B)",
-                id, allocation.tag, allocation.size
+                "id {:?}: {:?} ({:?} B, usage {:?})",
+                id, allocation.tag, allocation.descriptor.size, allocation.descriptor.usage
             );
         }
 
