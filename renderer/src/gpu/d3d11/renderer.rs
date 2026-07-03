@@ -380,8 +380,6 @@ impl RendererD3D11 {
 
         core.device.queue.submit(Some(encoder.finish()));
 
-        core.allocator.free_buffer(globals_buffer_id);
-
         core.stats.drawcall_count += 1;
         core.finish_timing_draw_call(&mut timer_query);
         core.current_timer
@@ -390,6 +388,7 @@ impl RendererD3D11 {
             .push_query(TimeCategory::Other, timer_query);
 
         core.allocator.free_buffer(path_info_buffer_id);
+        core.allocator.free_buffer(globals_buffer_id);
     }
 
     fn upload_propagate_metadata(
@@ -641,20 +640,17 @@ impl RendererD3D11 {
             count
         };
 
-        if microline_count > self.allocated_microline_count {
-            self.allocated_microline_count = microline_count.next_power_of_two();
-            core.allocator.free_buffer(buffer_id);
-            core.allocator.free_buffer(dice_metadata_buffer_id);
-            core.allocator.free_buffer(globals_buffer_id);
-            core.allocator.free_buffer(indirect_params_buffer_id);
-            core.allocator.free_buffer(readback_buffer_id);
-            return None;
-        }
-
         core.allocator.free_buffer(dice_metadata_buffer_id);
         core.allocator.free_buffer(globals_buffer_id);
         core.allocator.free_buffer(indirect_params_buffer_id);
         core.allocator.free_buffer(readback_buffer_id);
+
+        if microline_count > self.allocated_microline_count {
+            self.allocated_microline_count = microline_count.next_power_of_two();
+            core.allocator.free_buffer(buffer_id);
+            return None;
+        }
+
         Some(MicrolinesBufferIDsD3D11 {
             buffer_id,
             count: microline_count,
@@ -695,7 +691,7 @@ impl RendererD3D11 {
 
         let z_readback_buffer_id = core.allocator.allocate_buffer::<u32>(
             &core.device,
-            8, // FILL_INDIRECT_DRAW_PARAMS_SIZE
+            FILL_INDIRECT_DRAW_PARAMS_SIZE as u64,
             wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             BufferTag("BinZReadback"),
         );
@@ -839,16 +835,14 @@ impl RendererD3D11 {
             count
         };
 
+        core.allocator.free_buffer(globals_buffer_id);
+        core.allocator.free_buffer(z_readback_buffer_id);
+
         if fill_count > self.allocated_fill_count {
             self.allocated_fill_count = fill_count.next_power_of_two();
             core.allocator.free_buffer(fill_vertex_buffer_id);
-            core.allocator.free_buffer(globals_buffer_id);
-            core.allocator.free_buffer(z_readback_buffer_id);
             return None;
         }
-
-        core.allocator.free_buffer(globals_buffer_id);
-        core.allocator.free_buffer(z_readback_buffer_id);
 
         Some(FillBufferInfoD3D11 {
             fill_vertex_buffer_id,
