@@ -6,13 +6,6 @@ Pathfinder 3 is a fast, practical, GPU-based rasterizer for fonts and vector gra
 
 > 💡 **Maintenance Note**: This is a modernized fork of the original `servo/pathfinder` repository. Since the upstream project is no longer actively maintained, this fork aims to breathe new life into Pathfinder by migrating its graphics pipeline to `wgpu`, resolving modern compilation errors, and keeping the technology alive.
 
-## Current Status
-
-The codebase is currently undergoing an incremental migration to `wgpu`. Below is the modern backend implementation progress:
-
-- [x] **D3D9 Backend Migration**: Fully migrated to `wgpu` and verified functional.
-- [ ] **D3D11 Backend Migration**: *[In Progress]* Active refactoring of binding layouts and compute shaders to ensure strict consistency.
-
 ## Quick start
 
 Pathfinder contains a library that implements a subset of the
@@ -130,6 +123,8 @@ The primary author is Patrick Walton (@pcwalton), with contributions from the Se
 community.
 
 The logo was designed by Jay Vining.
+
+This fork is maintained by @floppyhammer.
 
 ## License
 
