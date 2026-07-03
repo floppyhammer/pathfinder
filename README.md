@@ -1,6 +1,8 @@
 # Pathfinder 3 (`wgpu` Migration Fork)
 
-![Logo](https://github.com/servo/pathfinder/raw/main/resources/textures/pathfinder-logo.png)
+<p align="center">
+  <img src="resources/svg/pathfinder_logo.svg" width="300" alt="Logo">
+</p>
 
 Pathfinder 3 is a fast, practical, GPU-based rasterizer for fonts and vector graphics using wgpu.
 
