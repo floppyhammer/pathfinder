@@ -37,3 +37,21 @@ pub fn clamp(x: f32, min_val: f32, max_val: f32) -> f32 {
 pub fn alignup_i32(a: i32, b: i32) -> i32 {
     (a + b - 1) / b
 }
+
+#[inline]
+pub fn round_up(number: i32, multiple: i32) -> i32 {
+    if multiple == 0 {
+        return number;
+    }
+
+    let remainder = number.abs() % multiple;
+    if remainder == 0 {
+        return number;
+    }
+
+    if number < 0 {
+        -(number.abs() - remainder)
+    } else {
+        number + multiple - remainder
+    }
+}

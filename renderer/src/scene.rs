@@ -24,13 +24,13 @@ use pathfinder_content::outline::Outline;
 use pathfinder_content::render_target::RenderTargetId;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::transform2d::Transform2F;
-use pathfinder_geometry::vector::{Vector2I, vec2f};
-use pathfinder_gpu::Device;
+use pathfinder_geometry::util;
+use pathfinder_geometry::vector::{vec2f, Vector2I};
 use std::mem;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::u64;
+use crate::tiles::TILE_WIDTH;
 
 static NEXT_SCENE_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -217,10 +217,13 @@ impl Scene {
         self.view_box
     }
 
-    /// Changes the view box, which defines the visible portion of the scene.
     #[inline]
     pub fn set_view_box(&mut self, new_view_box: RectF) {
-        self.view_box = new_view_box;
+        let mut lower_right = new_view_box.lower_right();
+        let right = util::round_up(new_view_box.max_x().ceil() as i32, TILE_WIDTH as i32);
+        lower_right.set_x(right as f32);
+        self.view_box = RectF::from_points(new_view_box.origin(), lower_right);
+
         self.epoch.next();
     }
 
