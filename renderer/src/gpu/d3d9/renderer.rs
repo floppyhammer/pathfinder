@@ -746,8 +746,8 @@ impl RendererD3D9 {
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&dest_texture.view),
-                    },
+                        resource: wgpu::BindingResource::TextureView(&gamma_lut_texture.view),
+                    }, // Placeholder for DestTexture
                     wgpu::BindGroupEntry {
                         binding: 5,
                         resource: wgpu::BindingResource::TextureView(&gamma_lut_texture.view),
