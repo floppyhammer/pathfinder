@@ -1348,6 +1348,12 @@ impl RendererD3D11 {
         first_tile_map_buffer_id: BufferID,
         color_texture_0: Option<TileBatchTexture>,
     ) {
+        let clear_color = core.clear_color_for_draw_operation();
+        let load_action = match clear_color {
+            None => LOAD_ACTION_LOAD,
+            Some(_) => LOAD_ACTION_CLEAR,
+        };
+
         let tile_pipeline = &self.tile_pipeline;
         let device = &core.device.device;
 
@@ -1364,12 +1370,6 @@ impl RendererD3D11 {
             mask_texture_size: [f32; 2],
             color_texture_size: [f32; 2],
         }
-
-        let clear_color = core.clear_color_for_draw_operation();
-        let load_action = match clear_color {
-            None => LOAD_ACTION_LOAD,
-            Some(_) => LOAD_ACTION_CLEAR,
-        };
 
         let draw_viewport = core.draw_viewport();
         let framebuffer_tile_size = core.framebuffer_tile_size().0;

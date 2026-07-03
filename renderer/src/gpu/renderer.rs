@@ -102,9 +102,7 @@ pub struct Renderer {
     #[cfg(feature = "d3d9")]
     d3d9_renderer: RendererD3D9,
 
-    #[cfg(feature = "debug")]
     current_cpu_build_time: Option<Duration>,
-    #[cfg(feature = "debug")]
     pending_timers: VecDeque<PendingTimer>,
 
     #[cfg(feature = "ui")]
@@ -112,7 +110,6 @@ pub struct Renderer {
     #[cfg(feature = "ui")]
     last_stats: VecDeque<RenderStats>,
 
-    #[cfg(feature = "debug")]
     last_rendering_time: Option<RenderTime>,
 }
 
@@ -163,8 +160,13 @@ impl RendererCore {
         }
     }
 
-    pub fn clear_color_for_draw_operation(&self) -> Option<ColorF> {
-        self.options.background_color
+    pub fn clear_color_for_draw_operation(&mut self) -> Option<ColorF> {
+        if self.renderer_flags.contains(RendererFlags::DEST_CLEARED) {
+            None
+        } else {
+            self.renderer_flags.insert(RendererFlags::DEST_CLEARED);
+            self.options.background_color
+        }
     }
 
     pub fn preserve_draw_framebuffer(&mut self) {
@@ -255,6 +257,7 @@ pub(crate) struct MaskStorage {
 bitflags! {
     pub(crate) struct RendererFlags: u8 {
         const USE_DEPTH = 0x01;
+        const DEST_CLEARED = 0x02;
     }
 }
 
@@ -608,6 +611,7 @@ impl Renderer {
         self.core
             .mask_storage_flags
             .remove(MaskStorageFlags::MASK_TEXTURE_IS_DIRTY);
+        self.core.renderer_flags.remove(RendererFlags::DEST_CLEARED);
         self.core.current_timer = Some(PendingTimer::new());
     }
 
@@ -908,22 +912,13 @@ impl Renderer {
         self.core.stats.gpu_bytes_allocated = self.core.allocator.bytes_allocated();
         self.core.stats.gpu_bytes_committed = self.core.allocator.bytes_committed();
 
-        // match self.level_impl {
-        //     #[cfg(feature="d3d9")]
-        //     RendererLevel::D3D9(_) => {}
-        //     #[cfg(feature="d3d11")]
-        //     RendererLevel::D3D11(ref mut d3d11_renderer) => {
-        //         d3d11_renderer.end_frame(&mut self.core)
-        //     }
-        // }
-
-        #[cfg(feature = "debug")]
-        {
-            if let Some(timer) = self.core.current_timer.take() {
-                self.pending_timers.push_back(timer);
-            }
-            self.current_cpu_build_time = None;
+        if let Some(timer) = self.core.current_timer.take() {
+            self.pending_timers.push_back(timer);
         }
+        self.current_cpu_build_time = None;
+
+        // Update timing data regardless of UI visibility
+        self.shift_rendering_time();
 
         #[cfg(feature = "ui")]
         {
@@ -973,21 +968,21 @@ impl Renderer {
     #[cfg(feature = "ui")]
     fn update_debug_ui(&mut self) {
         self.last_stats.push_back(self.core.stats);
-        self.shift_rendering_time();
 
         if !self.core.options.show_debug_ui || self.debug_ui_presenter.is_none() {
             return;
         }
 
         if let Some(last_rendering_time) = self.last_rendering_time {
-            self.debug_ui_presenter
-                .as_mut()
-                .unwrap()
-                .add_sample(self.last_stats.pop_front().unwrap(), last_rendering_time);
+            if !self.last_stats.is_empty() {
+                self.debug_ui_presenter
+                    .as_mut()
+                    .unwrap()
+                    .add_sample(self.last_stats.pop_front().unwrap(), last_rendering_time);
+            }
         }
     }
 
-    #[cfg(feature = "debug")]
     fn shift_rendering_time(&mut self) {
         if let Some(mut pending_timer) = self.pending_timers.pop_front() {
             for old_query in pending_timer.poll(&self.core.device) {
@@ -1017,5 +1012,13 @@ impl Renderer {
 
     pub fn draw_render_target(&self) -> RenderTarget {
         self.core.draw_render_target()
+    }
+
+    pub fn stats(&self) -> RenderStats {
+        self.core.stats
+    }
+
+    pub fn last_rendering_time(&self) -> Option<RenderTime> {
+        self.last_rendering_time
     }
 }

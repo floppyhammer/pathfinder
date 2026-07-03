@@ -752,10 +752,6 @@ impl RendererD3D9 {
             label: Some("Tile Encoder"),
         });
         {
-            let dest_texture = core
-                .allocator
-                .get_texture(core.intermediate_dest_texture_id);
-
             let clear_color = core.clear_color_for_draw_operation();
             let load_op = if let Some(color) = clear_color {
                 wgpu::LoadOp::Clear(wgpu::Color {
@@ -767,6 +763,10 @@ impl RendererD3D9 {
             } else {
                 wgpu::LoadOp::Load
             };
+
+            let dest_texture = core
+                .allocator
+                .get_texture(core.intermediate_dest_texture_id);
 
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Tile Render Pass"),
