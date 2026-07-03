@@ -467,7 +467,7 @@ impl RendererD3D11 {
         };
 
         // First, do all allocations (mutable borrows)
-        let buffer_id = core.allocator.allocate_buffer::<MicrolineD3D11>(
+        let microlines_buffer_id = core.allocator.allocate_buffer::<MicrolineD3D11>(
             &core.device,
             self.allocated_microline_count as u64,
             wgpu::BufferUsages::STORAGE,
@@ -491,7 +491,9 @@ impl RendererD3D11 {
         let indirect_params_buffer_id = core.allocator.allocate_buffer::<i32>(
             &core.device,
             FILL_INDIRECT_DRAW_PARAMS_SIZE as u64,
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
             BufferTag("DiceIndirectParams"),
         );
 
@@ -503,7 +505,7 @@ impl RendererD3D11 {
         );
 
         // Now, get all buffers (immutable borrows)
-        let microlines_buffer = core.allocator.get_buffer(buffer_id);
+        let microlines_buffer = core.allocator.get_buffer(microlines_buffer_id);
 
         let scene_source_buffers = match path_source {
             PathSource::Draw => &self.scene_buffers.draw,
@@ -524,7 +526,12 @@ impl RendererD3D11 {
         let globals_buffer = core.allocator.get_buffer(globals_buffer_id);
         core.device.upload_to_buffer(globals_buffer, 0, &[globals]);
 
+        let point_indices_count = scene_source_buffers.point_indices_count;
+        let indirect_compute_params: [u32; 8] = [0, 0, 0, 0, point_indices_count, 0, 0, 0];
         let indirect_params_buffer = core.allocator.get_buffer(indirect_params_buffer_id);
+        core.device
+            .upload_to_buffer(indirect_params_buffer, 0, &[indirect_compute_params]);
+
         let readback_buffer = core.allocator.get_buffer(readback_buffer_id);
 
         let mut timer_query = core
@@ -647,12 +654,12 @@ impl RendererD3D11 {
 
         if microline_count > self.allocated_microline_count {
             self.allocated_microline_count = microline_count.next_power_of_two();
-            core.allocator.free_buffer(buffer_id);
+            core.allocator.free_buffer(microlines_buffer_id);
             return None;
         }
 
         Some(MicrolinesBufferIDsD3D11 {
-            buffer_id,
+            buffer_id: microlines_buffer_id,
             count: microline_count,
         })
     }
