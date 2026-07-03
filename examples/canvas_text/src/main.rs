@@ -1,6 +1,6 @@
 // pathfinder/examples/canvas_text/src/main.rs
 //
-// Copyright © 2019 The Pathfinder Project Developers.
+// Copyright © 2026 The Pathfinder Project Developers.
 //
 // Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
 // http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
@@ -12,82 +12,189 @@ use font_kit::handle::Handle;
 use pathfinder_canvas::{Canvas, CanvasFontContext, TextAlign};
 use pathfinder_color::ColorF;
 use pathfinder_geometry::vector::{vec2f, vec2i};
-use pathfinder_gl::{GLDevice, GLVersion};
+use pathfinder_gpu::Device as PathfinderDevice;
 use pathfinder_renderer::concurrent::rayon::RayonExecutor;
 use pathfinder_renderer::concurrent::scene_proxy::SceneProxy;
-use pathfinder_renderer::gpu::options::{DestFramebuffer, RendererMode, RendererOptions};
+use pathfinder_renderer::gpu::options::{DestFramebuffer, RendererLevel, RendererOptions};
 use pathfinder_renderer::gpu::renderer::Renderer;
 use pathfinder_renderer::options::BuildOptions;
-use pathfinder_resources::ResourceLoader;
 use pathfinder_resources::fs::FilesystemResourceLoader;
-use sdl2::event::{Event, WindowEvent};
-use sdl2::keyboard::Keycode;
-use sdl2::video::GLProfile;
+use pathfinder_resources::ResourceLoader;
 use std::iter;
 use std::sync::Arc;
+use winit::event::{Event, KeyEvent, WindowEvent};
+use winit::event_loop::{ControlFlow, EventLoop};
+use winit::keyboard::{Key, NamedKey};
+use winit::window::WindowBuilder;
 
 fn main() {
-    // Set up SDL2.
-    let sdl_context = sdl2::init().unwrap();
-    let video = sdl_context.video().unwrap();
-
-    // Make sure we have at least a GL 3.0 context. Pathfinder requires this.
-    let gl_attributes = video.gl_attr();
-    gl_attributes.set_context_profile(GLProfile::Core);
-    gl_attributes.set_context_version(3, 3);
-
     // Open a window.
+    let event_loop = EventLoop::new().unwrap();
     let window_size = vec2i(640, 480);
-    let window = video.window("Text example", window_size.x() as u32, window_size.y() as u32)
-                      .opengl()
-                      .build()
-                      .unwrap();
+    let window = Arc::new(
+        WindowBuilder::new()
+            .with_title("Text example")
+            .with_inner_size(winit::dpi::LogicalSize::new(
+                window_size.x() as f64,
+                window_size.y() as f64,
+            ))
+            .build(&event_loop)
+            .unwrap(),
+    );
 
-    // Create the GL context, and make it current.
-    let gl_context = window.gl_create_context().unwrap();
-    gl::load_with(|name| video.gl_get_proc_address(name) as *const _);
-    window.gl_make_current(&gl_context).unwrap();
+    // Create a wgpu instance, surface, adapter, device, and queue.
+    let instance = wgpu::Instance::default();
+    let surface = instance.create_surface(window.clone()).unwrap();
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        compatible_surface: Some(&surface),
+        force_fallback_adapter: false,
+    }))
+    .unwrap();
+
+    let mut required_features = wgpu::Features::empty();
+    if adapter
+        .features()
+        .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+    {
+        required_features |= wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+    }
+
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: None,
+        required_features,
+        required_limits: wgpu::Limits::default(),
+        memory_hints: Default::default(),
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        trace: wgpu::Trace::default(),
+    }))
+    .unwrap();
+
+    let device = Arc::new(device);
+    let queue = Arc::new(queue);
+
+    // Configure the surface.
+    let mut config = surface
+        .get_default_config(
+            &adapter,
+            window.inner_size().width,
+            window.inner_size().height,
+        )
+        .unwrap();
+    config.format = wgpu::TextureFormat::Rgba8Unorm;
+    surface.configure(&device, &config);
+
+    // Create a Pathfinder GPU device.
+    let pathfinder_device = PathfinderDevice::new(
+        device.clone(),
+        queue.clone(),
+        adapter.get_info().name,
+        adapter.get_info().backend.to_str().to_string(),
+    );
 
     // Create a Pathfinder renderer.
     let resource_loader = FilesystemResourceLoader::locate();
-    let device = GLDevice::new(GLVersion::GL3, 0);
-    let mode = RendererMode::default_for_device(&device);
+    let level = RendererLevel::default_for_device(&pathfinder_device);
     let options = RendererOptions {
         background_color: Some(ColorF::white()),
         dest: DestFramebuffer::full_window(window_size),
         ..RendererOptions::default()
     };
-    let mut renderer = Renderer::new(device, &resource_loader, mode, options);
+    let mut renderer = Renderer::new(pathfinder_device, &resource_loader, level, options);
 
     // Load a font.
     let font_data = Arc::new(resource_loader.slurp("fonts/Overpass-Regular.otf").unwrap());
     let font = Handle::from_memory(font_data, 0);
     let font_context = CanvasFontContext::from_fonts(iter::once(font));
 
-    // Wait for a keypress.
-    let mut event_pump = sdl_context.event_pump().unwrap();
-    loop {
-        match event_pump.wait_event() {
-            Event::Quit {..} | Event::KeyDown { keycode: Some(Keycode::Escape), .. } => return,
-            Event::Window { win_event: WindowEvent::Exposed, .. } => {
-                // Make a canvas.
-                let mut canvas = Canvas::new(window_size.to_f32()).get_context_2d(font_context.clone());
+    event_loop
+        .run(move |event, window_target| {
+            window_target.set_control_flow(ControlFlow::Wait);
 
-                // Draw the text.
-                canvas.set_font("Overpass-Regular");
-                canvas.set_font_size(32.0);
-                canvas.fill_text("Hello Pathfinder!", vec2f(32.0, 48.0));
-                canvas.set_text_align(TextAlign::Right);
-                canvas.stroke_text("Goodbye Pathfinder!", vec2f(608.0, 464.0));
+            match event {
+                Event::WindowEvent {
+                    event: WindowEvent::CloseRequested,
+                    ..
+                }
+                | Event::WindowEvent {
+                    event:
+                        WindowEvent::KeyboardInput {
+                            event:
+                                KeyEvent {
+                                    logical_key: Key::Named(NamedKey::Escape),
+                                    ..
+                                },
+                            ..
+                        },
+                    ..
+                } => window_target.exit(),
 
-                // Render the canvas to screen.
-                let mut scene = SceneProxy::from_scene(canvas.into_canvas().into_scene(),
-                                                       renderer.mode().level,
-                                                       RayonExecutor);
-                scene.build_and_render(&mut renderer, BuildOptions::default());
-                window.gl_swap_window();
-            },
-            _ => {}
-        }
-    }
+                Event::WindowEvent {
+                    event: WindowEvent::RedrawRequested,
+                    ..
+                } => {
+                    let physical_size = window.inner_size();
+                    if physical_size.width == 0 || physical_size.height == 0 {
+                        return;
+                    }
+                    let framebuffer_size =
+                        vec2i(physical_size.width as i32, physical_size.height as i32);
+
+                    // Make a canvas.
+                    let mut canvas =
+                        Canvas::new(framebuffer_size.to_f32()).get_context_2d(font_context.clone());
+
+                    // Draw the text.
+                    canvas.set_font("Overpass-Regular");
+                    canvas.set_font_size(32.0);
+                    canvas.fill_text("Hello Pathfinder!", vec2f(32.0, 48.0));
+                    canvas.set_text_align(TextAlign::Right);
+                    canvas.stroke_text("Goodbye Pathfinder!", vec2f(608.0, 448.0));
+
+                    // Render the canvas to screen.
+                    let mut scene = SceneProxy::from_scene(
+                        canvas.into_canvas().into_scene(),
+                        renderer.level(),
+                        RayonExecutor,
+                    );
+
+                    renderer.options_mut().dest = DestFramebuffer::full_window(framebuffer_size);
+                    scene.build_and_render(&mut renderer, BuildOptions::default());
+
+                    // Release renderer allocated GPU resources.
+                    renderer.device().end_commands();
+
+                    // Blit to the surface.
+                    match surface.get_current_texture() {
+                        wgpu::CurrentSurfaceTexture::Success(surface_texture) => {
+                            let view = surface_texture
+                                .texture
+                                .create_view(&wgpu::TextureViewDescriptor::default());
+                            renderer.blit_to_surface(&view, framebuffer_size);
+                            surface_texture.present();
+                        }
+                        _ => {}
+                    }
+                }
+
+                Event::WindowEvent {
+                    event: WindowEvent::Resized(physical_size),
+                    ..
+                } => {
+                    if physical_size.width > 0 && physical_size.height > 0 {
+                        config.width = physical_size.width;
+                        config.height = physical_size.height;
+                        surface.configure(&device, &config);
+                        window.request_redraw();
+                    }
+                }
+
+                Event::AboutToWait => {
+                    window.request_redraw();
+                }
+
+                _ => {}
+            }
+        })
+        .unwrap();
 }

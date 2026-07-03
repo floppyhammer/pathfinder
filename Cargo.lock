@@ -556,7 +556,6 @@ name = "canvas_text"
 version = "0.1.0"
 dependencies = [
  "font-kit",
- "gl",
  "pathfinder_canvas",
  "pathfinder_color",
  "pathfinder_content",
@@ -564,8 +563,9 @@ dependencies = [
  "pathfinder_gpu",
  "pathfinder_renderer",
  "pathfinder_resources",
- "sdl2",
- "sdl2-sys",
+ "pollster",
+ "wgpu",
+ "winit 0.29.15",
 ]
 
 [[package]]
@@ -3458,28 +3458,6 @@ dependencies = [
  "memmap2 0.9.11",
  "smithay-client-toolkit 0.18.1",
  "tiny-skia",
-]
-
-[[package]]
-name = "sdl2"
-version = "0.33.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f74124048ea86b5cd50236b2443f6f57cf4625a8e8818009b4e50dbb8729a43"
-dependencies = [
- "bitflags 1.3.2",
- "lazy_static",
- "libc 0.2.186",
- "sdl2-sys",
-]
-
-[[package]]
-name = "sdl2-sys"
-version = "0.33.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2e1deb61ff274d29fb985017d4611d4004b113676eaa9c06754194caf82094e"
-dependencies = [
- "cfg-if 0.1.10",
- "libc 0.2.186",
 ]
 
 [[package]]
