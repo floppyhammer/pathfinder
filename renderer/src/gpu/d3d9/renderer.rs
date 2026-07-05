@@ -11,8 +11,10 @@
 //! A hybrid CPU-GPU renderer that only relies on functionality available in Direct3D 9.
 
 use crate::gpu::perf::TimeCategory;
-use crate::gpu::renderer::RendererCore;
 use crate::gpu::renderer::{MaskStorageFlags, MASK_TEXTURE_HEIGHT, MASK_TEXTURE_WIDTH};
+use crate::gpu::renderer::{
+    RendererCore, TEXTURE_METADATA_TEXTURE_HEIGHT, TEXTURE_METADATA_TEXTURE_WIDTH,
+};
 use crate::gpu_data::{Clip, DrawTileBatchD3D9, Fill, TileBatchTexture, TileObjectPrimitive};
 use crate::tile_map::DenseTileMap;
 use crate::tiles::{TILE_HEIGHT, TILE_WIDTH};
@@ -662,6 +664,15 @@ impl RendererD3D9 {
 
         let metadata_texture = core.allocator.get_texture(core.texture_metadata_texture_id);
         let z_buffer_texture = core.allocator.get_texture(z_buffer_texture_id);
+        let gamma_lut_texture = core.allocator.get_texture(core.gamma_lut_texture_id);
+
+        let (color_texture, color_texture_size) = if let Some(info) = _color_texture_0 {
+            let color_texture_page = core.texture_pages[&info.page];
+            let color_texture = core.allocator.get_texture(color_texture_page);
+            (color_texture, color_texture.size)
+        } else {
+            (gamma_lut_texture, gamma_lut_texture.size)
+        };
 
         let globals = TileGlobals {
             transform: [
@@ -687,9 +698,12 @@ impl RendererD3D9 {
                 draw_viewport.size().x() as f32,
                 draw_viewport.size().y() as f32,
             ],
-            texture_metadata_size: [1024, 1024], // Placeholder
+            texture_metadata_size: [
+                TEXTURE_METADATA_TEXTURE_WIDTH,
+                TEXTURE_METADATA_TEXTURE_HEIGHT,
+            ],
             z_buffer_size: [z_buffer_texture.size.x(), z_buffer_texture.size.y()],
-            color_texture_size0: [1024.0, 1024.0], // Placeholder
+            color_texture_size0: [color_texture_size.x() as f32, color_texture_size.y() as f32],
             mask_texture_size0: [
                 mask_viewport.size().x() as f32,
                 mask_viewport.size().y() as f32,
@@ -718,19 +732,11 @@ impl RendererD3D9 {
             .create_sampler(&wgpu::SamplerDescriptor::default());
         let mask_storage = core.mask_storage.as_ref().unwrap();
         let mask_texture = core.allocator.get_texture(mask_storage.texture_id);
-        let gamma_lut_texture = core.allocator.get_texture(core.gamma_lut_texture_id);
 
-        let (color_texture, _color_texture_size) = if let Some(info) = _color_texture_0 {
-            let color_texture_page = core.texture_pages[&info.page];
-            let color_texture = core.allocator.get_texture(color_texture_page);
-            (color_texture, color_texture.size)
-        } else {
-            (gamma_lut_texture, gamma_lut_texture.size)
-        };
-
-        let dest_texture = core
-            .allocator
-            .get_texture(core.intermediate_dest_texture_id);
+        let dest_texture_id = core
+            .current_render_target_texture_id
+            .unwrap_or(core.intermediate_dest_texture_id);
+        let dest_texture = core.allocator.get_texture(dest_texture_id);
 
         let bind_group_1 = core
             .device
@@ -787,9 +793,7 @@ impl RendererD3D9 {
                 wgpu::LoadOp::Load
             };
 
-            let dest_texture = core
-                .allocator
-                .get_texture(core.intermediate_dest_texture_id);
+            let dest_texture = core.allocator.get_texture(dest_texture_id);
 
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Tile Render Pass"),

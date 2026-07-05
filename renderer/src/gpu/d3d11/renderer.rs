@@ -1427,9 +1427,10 @@ impl RendererD3D11 {
         let globals_buffer = core.allocator.get_buffer(globals_buffer_id);
         core.device.upload_to_buffer(globals_buffer, 0, &[globals]);
 
+        let dest_texture_id = core.current_render_target_texture_id.unwrap_or(core.intermediate_dest_texture_id);
         let dest_texture = core
             .allocator
-            .get_texture(core.intermediate_dest_texture_id);
+            .get_texture(dest_texture_id);
 
         let bind_group_0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Tile Bind Group 0"),

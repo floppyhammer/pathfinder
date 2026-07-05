@@ -138,17 +138,24 @@ pub(crate) struct RendererCore {
     pub(crate) render_target_stack: Vec<RenderTargetId>,
     // Mapping from render target ID to texture location
     pub(crate) render_target_textures: FxHashMap<RenderTargetId, TextureLocation>,
+    // Current render target texture ID (if a render target is active)
+    pub(crate) current_render_target_texture_id: Option<TextureID>,
 }
 
 impl RendererCore {
     pub(crate) fn draw_viewport(&self) -> RectI {
-        match self.options.dest {
-            DestFramebuffer::Default { viewport, .. } => viewport,
-            DestFramebuffer::Other(_) => {
-                let texture = self
-                    .allocator
-                    .get_texture(self.intermediate_dest_texture_id);
-                RectI::new(Vector2I::zero(), texture.size)
+        if let Some(texture_id) = self.current_render_target_texture_id {
+            let texture = self.allocator.get_texture(texture_id);
+            RectI::new(Vector2I::zero(), texture.size)
+        } else {
+            match self.options.dest {
+                DestFramebuffer::Default { viewport, .. } => viewport,
+                DestFramebuffer::Other(_) => {
+                    let texture = self
+                        .allocator
+                        .get_texture(self.intermediate_dest_texture_id);
+                    RectI::new(Vector2I::zero(), texture.size)
+                }
             }
         }
     }
@@ -390,6 +397,7 @@ impl Renderer {
             texture_pages: FxHashMap::default(),
             render_target_stack: Vec::new(),
             render_target_textures: FxHashMap::default(),
+            current_render_target_texture_id: None,
         };
 
         let blit_pipeline = device.create_render_pipeline(resources, "blit", None);
@@ -703,7 +711,10 @@ impl Renderer {
             &self.core.device,
             descriptor.size,
             wgpu::TextureFormat::Rgba8Unorm,
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_DST,
             TextureTag("TexturePage"),
         );
         self.core.texture_pages.insert(*page_id, texture_id);
@@ -907,10 +918,20 @@ impl Renderer {
 
     fn push_render_target(&mut self, render_target_id: &RenderTargetId) {
         self.core.render_target_stack.push(*render_target_id);
+        if let Some(&location) = self.core.render_target_textures.get(render_target_id) {
+            if let Some(&texture_id) = self.core.texture_pages.get(&location.page) {
+                self.core.current_render_target_texture_id = Some(texture_id);
+            }
+        }
     }
 
     fn pop_render_target(&mut self) {
         self.core.render_target_stack.pop();
+        self.core.current_render_target_texture_id = self.core.render_target_stack.last().and_then(|render_target_id| {
+            self.core.render_target_textures.get(render_target_id).and_then(|location| {
+                self.core.texture_pages.get(&location.page).cloned()
+            })
+        });
     }
 
     fn finish_frame(&mut self) {
