@@ -132,6 +132,8 @@ pub(crate) struct RendererCore {
     pub(crate) intermediate_dest_texture_id: TextureID,
     // Texture pages for paint data
     pub(crate) texture_pages: FxHashMap<TexturePageId, TextureID>,
+    // Whether each texture page's contents must be preserved
+    pub(crate) must_preserve_contents: FxHashMap<TexturePageId, bool>,
     // Texture metadata texture (stores color/blend info)
     pub(crate) texture_metadata_texture_id: TextureID,
     // Render target stack for off-screen rendering
@@ -167,17 +169,40 @@ impl RendererCore {
         }
     }
 
-    pub fn clear_color_for_draw_operation(&mut self) -> Option<ColorF> {
-        if self.renderer_flags.contains(RendererFlags::DEST_CLEARED) {
+    pub fn clear_color_for_draw_operation(&self) -> Option<ColorF> {
+        let must_preserve_contents = match self.render_target_stack.last() {
+            Some(&render_target_id) => {
+                if let Some(location) = self.render_target_textures.get(&render_target_id) {
+                    *self.must_preserve_contents.get(&location.page).unwrap_or(&false)
+                } else {
+                    false
+                }
+            }
+            None => {
+                self.renderer_flags.contains(RendererFlags::DEST_FRAMEBUFFER_IS_DIRTY)
+            }
+        };
+
+        if must_preserve_contents {
             None
-        } else {
-            self.renderer_flags.insert(RendererFlags::DEST_CLEARED);
+        } else if self.render_target_stack.is_empty() {
             self.options.background_color
+        } else {
+            Some(ColorF::default())
         }
     }
 
     pub fn preserve_draw_framebuffer(&mut self) {
-        // ...
+        match self.render_target_stack.last() {
+            Some(&render_target_id) => {
+                if let Some(location) = self.render_target_textures.get(&render_target_id) {
+                    *self.must_preserve_contents.get_mut(&location.page).unwrap() = true;
+                }
+            }
+            None => {
+                self.renderer_flags.insert(RendererFlags::DEST_FRAMEBUFFER_IS_DIRTY);
+            }
+        }
     }
 
     pub fn tile_size(&self) -> Vector2I {
@@ -265,6 +290,7 @@ bitflags! {
     pub(crate) struct RendererFlags: u8 {
         const USE_DEPTH = 0x01;
         const DEST_CLEARED = 0x02;
+        const DEST_FRAMEBUFFER_IS_DIRTY = 0x04;
     }
 }
 
@@ -395,6 +421,7 @@ impl Renderer {
             mask_storage: None,
             intermediate_dest_texture_id,
             texture_pages: FxHashMap::default(),
+            must_preserve_contents: FxHashMap::default(),
             render_target_stack: Vec::new(),
             render_target_textures: FxHashMap::default(),
             current_render_target_texture_id: None,
@@ -630,7 +657,7 @@ impl Renderer {
         self.core
             .mask_storage_flags
             .remove(MaskStorageFlags::MASK_TEXTURE_IS_DIRTY);
-        self.core.renderer_flags.remove(RendererFlags::DEST_CLEARED);
+        self.core.renderer_flags.remove(RendererFlags::DEST_FRAMEBUFFER_IS_DIRTY);
         self.core.current_timer = Some(PendingTimer::new());
     }
 
@@ -707,6 +734,11 @@ impl Renderer {
         page_id: &TexturePageId,
         descriptor: &TexturePageDescriptor,
     ) {
+        if let Some(old_texture_id) = self.core.texture_pages.remove(page_id) {
+            self.core.allocator.free_texture(old_texture_id);
+            self.core.must_preserve_contents.remove(page_id);
+        }
+
         let texture_id = self.core.allocator.allocate_texture(
             &self.core.device,
             descriptor.size,
@@ -718,6 +750,7 @@ impl Renderer {
             TextureTag("TexturePage"),
         );
         self.core.texture_pages.insert(*page_id, texture_id);
+        self.core.must_preserve_contents.insert(*page_id, false);
     }
 
     fn upload_texel_data(
