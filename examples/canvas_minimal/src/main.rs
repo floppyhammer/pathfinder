@@ -135,7 +135,13 @@ fn main() {
 
                     // TEST: Clip path.
                     let mut path = Path2D::new();
-                    path.rect(RectF::new(vec2f(0.0, 0.0), vec2f(208.0, 360.0)));
+                    path.ellipse(
+                        vec2f(150.0, 150.0),
+                        vec2f(100.0, 100.0),
+                        0.0,
+                        0.0,
+                        std::f32::consts::PI * 2.0,
+                    );
                     canvas.clip_path(path, FillRule::Winding);
 
                     // TEST: Draw image.
