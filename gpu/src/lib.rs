@@ -861,7 +861,7 @@ impl Device {
             return pipeline;
         }
 
-        if name.contains("d3d9/tile") {
+        if name.eq("d3d9/tile") {
             let bgl0 = self
                 .device
                 .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1040,85 +1040,158 @@ impl Device {
             return pipeline;
         }
 
-        // if name.contains("d3d9/tile_clip") || name.contains("d3d9/tile_copy") {
-        //     let bgl0 = self
-        //         .device
-        //         .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        //             label: Some("D3D9 Clip/Copy Globals"),
-        //             entries: &[wgpu::BindGroupLayoutEntry {
-        //                 binding: 0,
-        //                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-        //                 ty: wgpu::BindingType::Buffer {
-        //                     ty: wgpu::BufferBindingType::Uniform,
-        //                     has_dynamic_offset: false,
-        //                     min_binding_size: None,
-        //                 },
-        //                 count: None,
-        //             }],
-        //         });
-        //     let bgl1 = self
-        //         .device
-        //         .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        //             label: Some("D3D9 Clip/Copy Textures"),
-        //             entries: &[
-        //                 wgpu::BindGroupLayoutEntry {
-        //                     binding: 0,
-        //                     visibility: wgpu::ShaderStages::FRAGMENT,
-        //                     ty: wgpu::BindingType::Texture {
-        //                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-        //                         view_dimension: wgpu::TextureViewDimension::D2,
-        //                         multisampled: false,
-        //                     },
-        //                     count: None,
-        //                 },
-        //                 wgpu::BindGroupLayoutEntry {
-        //                     binding: 1,
-        //                     visibility: wgpu::ShaderStages::FRAGMENT,
-        //                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-        //                     count: None,
-        //                 },
-        //             ],
-        //         });
-        //     let pipeline_layout =
-        //         self.device
-        //             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        //                 label: Some("D3D9 Clip/Copy Layout"),
-        //                 bind_group_layouts: &[Some(&bgl0), Some(&bgl1)],
-        //                 immediate_size: 0,
-        //             });
-        //     let pipeline = self
-        //         .device
-        //         .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        //             label: Some(name),
-        //             layout: Some(&pipeline_layout),
-        //             vertex: wgpu::VertexState {
-        //                 module: &module,
-        //                 entry_point: Some("vs_main"),
-        //                 buffers: &[wgpu::VertexBufferLayout {
-        //                     array_stride: 4,
-        //                     step_mode: wgpu::VertexStepMode::Vertex,
-        //                     attributes: &wgpu::vertex_attr_array![0 => Uint16x2],
-        //                 }],
-        //                 compilation_options: Default::default(),
-        //             },
-        //             fragment: Some(wgpu::FragmentState {
-        //                 module: &module,
-        //                 entry_point: Some("fs_main"),
-        //                 targets: &[Some(wgpu::ColorTargetState {
-        //                     format: wgpu::TextureFormat::Rgba8Unorm,
-        //                     blend: None,
-        //                     write_mask: wgpu::ColorWrites::ALL,
-        //                 })],
-        //                 compilation_options: Default::default(),
-        //             }),
-        //             primitive: wgpu::PrimitiveState::default(),
-        //             depth_stencil: None,
-        //             multisample: wgpu::MultisampleState::default(),
-        //             multiview_mask: None,
-        //             cache: None,
-        //         });
-        //     return pipeline;
-        // }
+        if name.contains("d3d9/tile_clip") {
+            let bgl0 = self
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("D3D9 Clip Combine/Copy Globals"),
+                    entries: &[wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    }],
+                });
+            let bgl1 = self
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("D3D9 Clip Combine/Copy Textures"),
+                    entries: &[
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                    ],
+                });
+            let pipeline_layout =
+                self.device
+                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("D3D9 Clip Combine/Copy Layout"),
+                        bind_group_layouts: &[Some(&bgl0), Some(&bgl1)],
+                        immediate_size: 0,
+                    });
+
+            let pipeline = if name.contains("d3d9/tile_clip_copy") {
+                self.device
+                    .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some(name),
+                        layout: Some(&pipeline_layout),
+                        vertex: wgpu::VertexState {
+                            module: &module,
+                            entry_point: Some("vs_main"),
+                            buffers: &[
+                                wgpu::VertexBufferLayout {
+                                    array_stride: 4,
+                                    step_mode: wgpu::VertexStepMode::Vertex,
+                                    attributes: &wgpu::vertex_attr_array![0 => Uint16x2],
+                                },
+                                wgpu::VertexBufferLayout {
+                                    array_stride: 8,
+                                    step_mode: wgpu::VertexStepMode::Instance,
+                                    attributes: &[wgpu::VertexAttribute {
+                                        format: wgpu::VertexFormat::Uint32,
+                                        offset: 0,
+                                        shader_location: 1,
+                                    }],
+                                },
+                            ],
+                            compilation_options: Default::default(),
+                        },
+                        fragment: Some(wgpu::FragmentState {
+                            module: &module,
+                            entry_point: Some("fs_main"),
+                            targets: &[Some(wgpu::ColorTargetState {
+                                format: wgpu::TextureFormat::Rgba16Float,
+                                blend: None,
+                                write_mask: wgpu::ColorWrites::ALL,
+                            })],
+                            compilation_options: Default::default(),
+                        }),
+                        primitive: wgpu::PrimitiveState::default(),
+                        depth_stencil: None,
+                        multisample: wgpu::MultisampleState::default(),
+                        multiview_mask: None,
+                        cache: None,
+                    })
+            } else {
+                self.device
+                    .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some(name),
+                        layout: Some(&pipeline_layout),
+                        vertex: wgpu::VertexState {
+                            module: &module,
+                            entry_point: Some("vs_main"),
+                            buffers: &[
+                                wgpu::VertexBufferLayout {
+                                    array_stride: 4,
+                                    step_mode: wgpu::VertexStepMode::Vertex,
+                                    attributes: &wgpu::vertex_attr_array![0 => Uint16x2],
+                                },
+                                wgpu::VertexBufferLayout {
+                                    array_stride: 16,
+                                    step_mode: wgpu::VertexStepMode::Instance,
+                                    attributes: &[
+                                        wgpu::VertexAttribute {
+                                            format: wgpu::VertexFormat::Uint32,
+                                            offset: 0,
+                                            shader_location: 1,
+                                        },
+                                        wgpu::VertexAttribute {
+                                            format: wgpu::VertexFormat::Sint32,
+                                            offset: 4,
+                                            shader_location: 2,
+                                        },
+                                        wgpu::VertexAttribute {
+                                            format: wgpu::VertexFormat::Uint32,
+                                            offset: 8,
+                                            shader_location: 3,
+                                        },
+                                        wgpu::VertexAttribute {
+                                            format: wgpu::VertexFormat::Sint32,
+                                            offset: 12,
+                                            shader_location: 4,
+                                        },
+                                    ],
+                                },
+                            ],
+                            compilation_options: Default::default(),
+                        },
+                        fragment: Some(wgpu::FragmentState {
+                            module: &module,
+                            entry_point: Some("fs_main"),
+                            targets: &[Some(wgpu::ColorTargetState {
+                                format: wgpu::TextureFormat::Rgba16Float,
+                                blend: None,
+                                write_mask: wgpu::ColorWrites::ALL,
+                            })],
+                            compilation_options: Default::default(),
+                        }),
+                        primitive: wgpu::PrimitiveState::default(),
+                        depth_stencil: None,
+                        multisample: wgpu::MultisampleState::default(),
+                        multiview_mask: None,
+                        cache: None,
+                    })
+            };
+
+            return pipeline;
+        }
 
         if name.contains("d3d11/tile") {
             let bgl0 = self

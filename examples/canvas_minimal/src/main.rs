@@ -135,7 +135,7 @@ fn main() {
 
                     // TEST: Clip path.
                     let mut path = Path2D::new();
-                    path.rect(RectF::new(vec2f(0.0, 0.0), vec2f(360.0, 360.0)));
+                    path.rect(RectF::new(vec2f(0.0, 0.0), vec2f(208.0, 360.0)));
                     canvas.clip_path(path, FillRule::Winding);
 
                     // TEST: Draw image.

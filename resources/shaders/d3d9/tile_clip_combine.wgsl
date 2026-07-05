@@ -1,6 +1,6 @@
 // pathfinder/resources/shaders/d3d9/tile_clip_combine.wgsl
 //
-// Copyright © 2020 The Pathfinder Project Developers.
+// Copyright © 2026 The Pathfinder Project Developers.
 //
 // Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
 // http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
@@ -19,9 +19,9 @@ struct Globals {
 
 struct VertexInput {
     @location(0) aTileOffset: vec2<u32>,
-    @location(1) aDestTileIndex: i32,
+    @location(1) aDestTileIndex: u32,
     @location(2) aDestBackdrop: i32,
-    @location(3) aSrcTileIndex: i32,
+    @location(3) aSrcTileIndex: u32,
     @location(4) aSrcBackdrop: i32,
 };
 
@@ -38,8 +38,8 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     var out: VertexOutput;
 
     // Unpack positions matching the original GLSL division/modulo step.
-    let destGrid = vec2<i32>(input.aDestTileIndex % 256, input.aDestTileIndex / 256);
-    let srcGrid  = vec2<i32>(input.aSrcTileIndex  % 256, input.aSrcTileIndex  / 256);
+    let destGrid = vec2<i32>(i32(input.aDestTileIndex) % 256, i32(input.aDestTileIndex) / 256);
+    let srcGrid  = vec2<i32>(i32(input.aSrcTileIndex)  % 256, i32(input.aSrcTileIndex)  / 256);
 
     var destPosition = vec2<f32>(destGrid + vec2<i32>(input.aTileOffset));
     var srcPosition  = vec2<f32>(srcGrid  + vec2<i32>(input.aTileOffset));

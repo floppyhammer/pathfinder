@@ -13,7 +13,6 @@ shaders/d3d9/fill.wgsl
 shaders/d3d9/tile.wgsl
 shaders/d3d9/tile_clip_copy.wgsl
 shaders/d3d9/tile_clip_combine.wgsl
-shaders/d3d9/tile_copy.wgsl
 shaders/d3d11/bound.wgsl
 shaders/d3d11/dice.wgsl
 shaders/d3d11/bin.wgsl

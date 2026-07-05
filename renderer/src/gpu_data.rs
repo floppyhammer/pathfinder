@@ -27,7 +27,6 @@ use std::fmt::{Debug, Formatter, Result as DebugResult};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use std::u32;
 
 pub const TILE_CTRL_MASK_WINDING: i32 = 0x1;
 pub const TILE_CTRL_MASK_EVEN_ODD: i32 = 0x2;

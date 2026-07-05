@@ -19,7 +19,7 @@ struct Globals {
 
 struct VertexInput {
     @location(0) aTileOffset: vec2<u32>,
-    @location(1) aTileIndex: i32,
+    @location(1) aTileIndex: u32,
 };
 
 struct VertexOutput {
@@ -32,7 +32,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     var out: VertexOutput;
 
     // Unpack grid position from 1D tile index.
-    let gridPos = vec2<i32>(input.aTileIndex % 256, input.aTileIndex / 256);
+    let gridPos = vec2<i32>(i32(input.aTileIndex) % 256, i32(input.aTileIndex) / 256);
     var position = vec2<f32>(gridPos + vec2<i32>(input.aTileOffset));
 
     // Scale to normalized UV space coordinates.

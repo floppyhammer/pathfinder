@@ -2545,7 +2545,7 @@ version = "0.5.0"
 
 [[package]]
 name = "pathfinder_simd"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "rustc_version",
 ]

@@ -31,9 +31,8 @@ pub(crate) struct RendererD3D9 {
     // Basic data
     fill_pipeline: wgpu::RenderPipeline,
     tile_pipeline: wgpu::RenderPipeline,
-    // tile_clip_copy_pipeline: wgpu::RenderPipeline,
-    // tile_clip_combine_pipeline: wgpu::RenderPipeline,
-    // tile_copy_pipeline: wgpu::RenderPipeline,
+    tile_clip_copy_pipeline: wgpu::RenderPipeline,
+    tile_clip_combine_pipeline: wgpu::RenderPipeline,
     quads_vertex_indices_buffer_id: Option<BufferID>,
     quads_vertex_indices_length: usize,
 
@@ -53,15 +52,12 @@ impl RendererD3D9 {
         let tile_pipeline = core
             .device
             .create_render_pipeline(resources, "d3d9/tile", None);
-        // let tile_clip_combine_pipeline = core
-        //     .device
-        //     .create_render_pipeline(resources, "d3d9/tile_clip_combine", None);
-        // let tile_clip_copy_pipeline = core
-        //     .device
-        //     .create_render_pipeline(resources, "d3d9/tile_clip_copy", None);
-        // let tile_copy_pipeline = core
-        //     .device
-        //     .create_render_pipeline(resources, "d3d9/tile_copy", None);
+        let tile_clip_combine_pipeline =
+            core.device
+                .create_render_pipeline(resources, "d3d9/tile_clip_combine", None);
+        let tile_clip_copy_pipeline =
+            core.device
+                .create_render_pipeline(resources, "d3d9/tile_clip_copy", None);
 
         let window_size = core.options.dest.window_size(&core.device);
         let dest_blend_texture_id = core.allocator.allocate_texture(
@@ -75,9 +71,8 @@ impl RendererD3D9 {
         RendererD3D9 {
             fill_pipeline,
             tile_pipeline,
-            // tile_clip_copy_pipeline,
-            // tile_clip_combine_pipeline,
-            // tile_copy_pipeline,
+            tile_clip_copy_pipeline,
+            tile_clip_combine_pipeline,
             quads_vertex_indices_buffer_id: None,
             quads_vertex_indices_length: 0,
 
@@ -93,12 +88,11 @@ impl RendererD3D9 {
         core: &mut RendererCore,
         batch: &DrawTileBatchD3D9,
     ) {
-        // if !batch.clips.is_empty() {
-        //     let clip_buffer_info = self.upload_clip_tiles(core, &batch.clips);
-        //     self.clip_tiles(core, &clip_buffer_info);
-        //     core.allocator
-        //         .free_buffer(clip_buffer_info.clip_buffer_id);
-        // }
+        if !batch.clips.is_empty() {
+            let clip_buffer_info = self.upload_clip_tiles(core, &batch.clips);
+            self.clip_tiles(core, &clip_buffer_info);
+            core.allocator.free_buffer(clip_buffer_info.clip_buffer_id);
+        }
 
         let tile_buffer = self.upload_tiles(core, &batch.tiles);
         let z_buffer_texture_id = self.upload_z_buffer(core, &batch.z_buffer_data);
@@ -386,186 +380,203 @@ impl RendererD3D9 {
             .insert(MaskStorageFlags::MASK_TEXTURE_IS_DIRTY);
     }
 
-    // fn clip_tiles(&mut self, core: &mut RendererCore, clip_buffer_info: &ClipBufferInfo) {
-    //     let device = &core.device.device;
-    //     let mask_viewport = self.mask_viewport(core);
-    //
-    //     #[repr(C)]
-    //     #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-    //     struct ClipGlobals {
-    //         framebuffer_size: [f32; 2],
-    //     }
-    //
-    //     let globals = ClipGlobals {
-    //         framebuffer_size: [
-    //             mask_viewport.size().x() as f32,
-    //             mask_viewport.size().y() as f32,
-    //         ],
-    //     };
-    //
-    //     let globals_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-    //         label: Some("Clip Globals"),
-    //         contents: bytemuck::cast_slice(&[globals]),
-    //         usage: wgpu::BufferUsages::UNIFORM,
-    //     });
-    //
-    //     let mask_storage = core
-    //         .mask_storage
-    //         .as_ref()
-    //         .expect("Where's the mask storage?");
-    //     let mask_framebuffer = core.allocator.get_texture(mask_storage.texture_id);
-    //     let mask_render_view = mask_framebuffer.create_default_view();
-    //     let mask_sample_view = mask_framebuffer.create_default_view();
-    //     let sampler = core
-    //         .device
-    //         .device
-    //         .create_sampler(&wgpu::SamplerDescriptor::default());
-    //     let clip_buffer = core
-    //         .allocator
-    //         .get_buffer(clip_buffer_info.clip_buffer_id);
-    //     let quad_vertex_positions_buffer = core
-    //         .allocator
-    //         .get_buffer(core.quad_vertex_positions_buffer_id);
-    //     let quad_vertex_indices_buffer = core
-    //         .allocator
-    //         .get_buffer(core.quad_vertex_indices_buffer_id);
-    //
-    //     // 1. Copy tiles
-    //     {
-    //         let copy_pipeline = &self.tile_clip_copy_pipeline;
-    //         let bind_group_0 = core
-    //             .device
-    //             .device
-    //             .create_bind_group(&wgpu::BindGroupDescriptor {
-    //                 label: None,
-    //                 layout: &copy_pipeline.get_bind_group_layout(0),
-    //                 entries: &[wgpu::BindGroupEntry {
-    //                     binding: 0,
-    //                     resource: globals_buffer.as_entire_binding(),
-    //                 }],
-    //             });
-    //         let bind_group_1 = core
-    //             .device
-    //             .device
-    //             .create_bind_group(&wgpu::BindGroupDescriptor {
-    //                 label: None,
-    //                 layout: &copy_pipeline.get_bind_group_layout(1),
-    //                 entries: &[
-    //                     wgpu::BindGroupEntry {
-    //                         binding: 0,
-    //                         resource: wgpu::BindingResource::TextureView(&mask_sample_view),
-    //                     },
-    //                     wgpu::BindGroupEntry {
-    //                         binding: 1,
-    //                         resource: wgpu::BindingResource::Sampler(&sampler),
-    //                     },
-    //                 ],
-    //             });
-    //
-    //         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-    //             label: Some("Clip Copy Encoder"),
-    //         });
-    //         {
-    //             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-    //                 label: Some("Clip Copy Pass"),
-    //                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-    //                     view: &mask_render_view,
-    //                     resolve_target: None,
-    //                     ops: wgpu::Operations {
-    //                         load: wgpu::LoadOp::Load,
-    //                         store: wgpu::StoreOp::Store,
-    //                     },
-    //                     depth_slice: None,
-    //                 })],
-    //                 depth_stencil_attachment: None,
-    //                 timestamp_writes: None,
-    //                 occlusion_query_set: None,
-    //                 multiview_mask: None,
-    //             });
-    //
-    //             render_pass.set_pipeline(&copy_pipeline);
-    //             render_pass.set_bind_group(0, &bind_group_0, &[]);
-    //             render_pass.set_bind_group(1, &bind_group_1, &[]);
-    //             render_pass.set_vertex_buffer(0, quad_vertex_positions_buffer.slice(..));
-    //             render_pass.set_vertex_buffer(1, clip_buffer.slice(..));
-    //             render_pass.set_index_buffer(
-    //                 quad_vertex_indices_buffer.slice(..),
-    //                 wgpu::IndexFormat::Uint32,
-    //             );
-    //             render_pass.draw_indexed(0..6, 0, 0..clip_buffer_info.clip_count);
-    //         }
-    //         core.device.queue.submit(Some(encoder.finish()));
-    //     }
-    //
-    //     // 2. Combine tiles
-    //     {
-    //         let combine_pipeline = &self.tile_clip_combine_pipeline;
-    //         let bind_group_0 = core
-    //             .device
-    //             .device
-    //             .create_bind_group(&wgpu::BindGroupDescriptor {
-    //                 label: None,
-    //                 layout: &combine_pipeline.get_bind_group_layout(0),
-    //                 entries: &[wgpu::BindGroupEntry {
-    //                     binding: 0,
-    //                     resource: globals_buffer.as_entire_binding(),
-    //                 }],
-    //             });
-    //         let bind_group_1 = core
-    //             .device
-    //             .device
-    //             .create_bind_group(&wgpu::BindGroupDescriptor {
-    //                 label: None,
-    //                 layout: &combine_pipeline.get_bind_group_layout(1),
-    //                 entries: &[
-    //                     wgpu::BindGroupEntry {
-    //                         binding: 0,
-    //                         resource: wgpu::BindingResource::TextureView(&mask_sample_view),
-    //                     },
-    //                     wgpu::BindGroupEntry {
-    //                         binding: 1,
-    //                         resource: wgpu::BindingResource::Sampler(&sampler),
-    //                     },
-    //                 ],
-    //             });
-    //
-    //         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-    //             label: Some("Clip Combine Encoder"),
-    //         });
-    //         {
-    //             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-    //                 label: Some("Clip Combine Pass"),
-    //                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-    //                     view: &mask_render_view,
-    //                     resolve_target: None,
-    //                     ops: wgpu::Operations {
-    //                         load: wgpu::LoadOp::Load,
-    //                         store: wgpu::StoreOp::Store,
-    //                     },
-    //                     depth_slice: None,
-    //                 })],
-    //                 depth_stencil_attachment: None,
-    //                 timestamp_writes: None,
-    //                 occlusion_query_set: None,
-    //                 multiview_mask: None,
-    //             });
-    //
-    //             render_pass.set_pipeline(&combine_pipeline);
-    //             render_pass.set_bind_group(0, &bind_group_0, &[]);
-    //             render_pass.set_bind_group(1, &bind_group_1, &[]);
-    //             render_pass.set_vertex_buffer(0, quad_vertex_positions_buffer.slice(..));
-    //             render_pass.set_vertex_buffer(1, clip_buffer.slice(..));
-    //             render_pass.set_index_buffer(
-    //                 quad_vertex_indices_buffer.slice(..),
-    //                 wgpu::IndexFormat::Uint32,
-    //             );
-    //             render_pass.draw_indexed(0..6, 0, 0..clip_buffer_info.clip_count);
-    //         }
-    //         core.device.queue.submit(Some(encoder.finish()));
-    //     }
-    //
-    //     core.stats.drawcall_count += 2;
-    // }
+    fn clip_tiles(&mut self, core: &mut RendererCore, clip_buffer_info: &ClipBufferInfo) {
+        let device = &core.device.device;
+        let mask_viewport = self.mask_viewport(core);
+
+        #[repr(C)]
+        #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+        struct ClipGlobals {
+            framebuffer_size: [f32; 2],
+            _padding: [f32; 2],
+        }
+
+        let globals = ClipGlobals {
+            framebuffer_size: [
+                mask_viewport.size().x() as f32,
+                mask_viewport.size().y() as f32,
+            ],
+            _padding: [0.0; 2],
+        };
+
+        let globals_buffer_id = core.allocator.allocate_buffer::<ClipGlobals>(
+            &core.device,
+            1,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            BufferTag("Clip Globals"),
+        );
+        let temp_mask_texture_id = core.allocator.allocate_texture(
+            &core.device,
+            mask_viewport.size(),
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            TextureTag("Clip Mask Texture"),
+        );
+
+        let globals_buffer = core.allocator.get_buffer(globals_buffer_id);
+        core.device.upload_to_buffer(globals_buffer, 0, &[globals]);
+
+        let mask_storage = core
+            .mask_storage
+            .as_ref()
+            .expect("Where's the mask storage?");
+
+        let mask_texture = core.allocator.get_texture(mask_storage.texture_id);
+        let mask_view = mask_texture.create_default_view();
+        let temp_mask_texture = core.allocator.get_texture(temp_mask_texture_id);
+        let temp_mask_view = temp_mask_texture.create_default_view();
+
+        let sampler = core
+            .device
+            .device
+            .create_sampler(&wgpu::SamplerDescriptor::default());
+        let clip_buffer = core.allocator.get_buffer(clip_buffer_info.clip_buffer_id);
+        let quad_vertex_positions_buffer = core
+            .allocator
+            .get_buffer(core.quad_vertex_positions_buffer_id);
+        let quad_vertex_indices_buffer = core
+            .allocator
+            .get_buffer(core.quad_vertex_indices_buffer_id);
+
+        // 1. Copy tiles
+        {
+            let copy_pipeline = &self.tile_clip_copy_pipeline;
+            let bind_group_0 = core
+                .device
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &copy_pipeline.get_bind_group_layout(0),
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: globals_buffer.as_entire_binding(),
+                    }],
+                });
+            let bind_group_1 = core
+                .device
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &copy_pipeline.get_bind_group_layout(1),
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&mask_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&sampler),
+                        },
+                    ],
+                });
+
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Clip Copy Encoder"),
+            });
+            {
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Clip Copy Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &temp_mask_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+
+                render_pass.set_pipeline(&copy_pipeline);
+                render_pass.set_bind_group(0, &bind_group_0, &[]);
+                render_pass.set_bind_group(1, &bind_group_1, &[]);
+                render_pass.set_vertex_buffer(0, quad_vertex_positions_buffer.slice(..));
+                render_pass.set_vertex_buffer(1, clip_buffer.slice(..));
+                render_pass.set_index_buffer(
+                    quad_vertex_indices_buffer.slice(..),
+                    wgpu::IndexFormat::Uint32,
+                );
+                render_pass.draw_indexed(0..6, 0, 0..clip_buffer_info.clip_count * 2);
+            }
+            core.device.queue.submit(Some(encoder.finish()));
+        }
+
+        // 2. Combine tiles
+        {
+            let combine_pipeline = &self.tile_clip_combine_pipeline;
+            let bind_group_0 = core
+                .device
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &combine_pipeline.get_bind_group_layout(0),
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: globals_buffer.as_entire_binding(),
+                    }],
+                });
+            let bind_group_1 = core
+                .device
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &combine_pipeline.get_bind_group_layout(1),
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&temp_mask_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&sampler),
+                        },
+                    ],
+                });
+
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Clip Combine Encoder"),
+            });
+            {
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Clip Combine Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &mask_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+
+                render_pass.set_pipeline(&combine_pipeline);
+                render_pass.set_bind_group(0, &bind_group_0, &[]);
+                render_pass.set_bind_group(1, &bind_group_1, &[]);
+                render_pass.set_vertex_buffer(0, quad_vertex_positions_buffer.slice(..));
+                render_pass.set_vertex_buffer(1, clip_buffer.slice(..));
+                render_pass.set_index_buffer(
+                    quad_vertex_indices_buffer.slice(..),
+                    wgpu::IndexFormat::Uint32,
+                );
+                render_pass.draw_indexed(0..6, 0, 0..clip_buffer_info.clip_count);
+            }
+            core.device.queue.submit(Some(encoder.finish()));
+        }
+
+        core.allocator.free_buffer(globals_buffer_id);
+        core.allocator.free_texture(temp_mask_texture_id);
+
+        core.stats.drawcall_count += 2;
+    }
 
     fn upload_z_buffer(
         &mut self,
@@ -594,7 +605,7 @@ impl RendererD3D9 {
         let clip_buffer_id = core.allocator.allocate_buffer::<Clip>(
             &core.device,
             clips.len() as u64,
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             BufferTag("ClipD3D9"),
         );
         let clip_buffer = core.allocator.get_buffer(clip_buffer_id);
