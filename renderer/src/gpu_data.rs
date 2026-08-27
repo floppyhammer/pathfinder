@@ -322,12 +322,15 @@ pub struct TilePathInfoD3D11 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct PropagateMetadataD3D11 {
+    // First vec4
     pub tile_rect: RectI,
+    // Second vec4
     pub tile_offset: u32,
     pub path_index: PathBatchIndex,
     pub z_write: u32,
     // This will generally not refer to the same batch as `path_index`.
     pub clip_path_index: PathBatchIndex,
+    // Third vec4
     pub backdrop_offset: u32,
     pub pad0: u32,
     pub pad1: u32,
@@ -370,17 +373,6 @@ pub struct Fill {
     // to. If compute, this field names the index of the next fill in the singly-linked list of
     // fills belonging to this alpha tile.
     pub link: u32,
-}
-
-#[derive(Clone, Copy, Debug)]
-#[repr(C)]
-pub struct ClipMetadata {
-    pub draw_tile_rect: RectI,
-    pub clip_tile_rect: RectI,
-    pub draw_tile_offset: u32,
-    pub clip_tile_offset: u32,
-    pub pad0: u32,
-    pub pad1: u32,
 }
 
 #[derive(Clone, Copy, Debug)]

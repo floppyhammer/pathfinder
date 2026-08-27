@@ -37,6 +37,7 @@ struct ClipMetadata {
     // [1].y: unused
     // [1].z: unused
     // [1].w: unused
+    // [2].x: backdrop column offset
     iClipMetadata: array<vec4<u32>>,
 }
 
@@ -119,8 +120,8 @@ fn cs_main(@builtin(global_invocation_id) gl_GlobalInvocationID: vec3<u32>) {
     var clipTileRect = vec4<u32>(0u);
     var clipOffsets = vec4<u32>(0u);
     if (clipPathIndex >= 0) {
-        clipTileRect = bClipMetadata.iClipMetadata[u32(clipPathIndex) * 2u + 0u];
-        clipOffsets = bClipMetadata.iClipMetadata[u32(clipPathIndex) * 2u + 1u];
+        clipTileRect = bClipMetadata.iClipMetadata[u32(clipPathIndex) * 3u + 0u];
+        clipOffsets = bClipMetadata.iClipMetadata[u32(clipPathIndex) * 3u + 1u];
     }
     var clipTileBufferOffset = clipOffsets.x;
     var clipBackdropOffset = clipOffsets.y;
