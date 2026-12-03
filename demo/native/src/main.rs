@@ -23,11 +23,12 @@ use pathfinder_resources::ResourceLoader;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::Arc;
+use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, Event as WinitEvent, KeyEvent, MouseButton, WindowEvent};
-use winit::event_loop::{ControlFlow, EventLoop};
+use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
-use winit::window::{Window as WinitWindow, WindowBuilder};
+use winit::window::{Window as WinitWindow, WindowId};
 
 const DEFAULT_WINDOW_WIDTH: u32 = 1067;
 const DEFAULT_WINDOW_HEIGHT: u32 = 800;
@@ -41,138 +42,177 @@ fn main() {
     options.command_line_overrides();
 
     let event_loop = EventLoop::new().unwrap();
-    let window_builder = WindowBuilder::new()
-        .with_title("Pathfinder Demo")
-        .with_inner_size(LogicalSize::new(
-            DEFAULT_WINDOW_WIDTH as f64,
-            DEFAULT_WINDOW_HEIGHT as f64,
-        ));
-
-    let window = Arc::new(window_builder.build(&event_loop).unwrap());
-
-    let instance = wgpu::Instance::default();
-    let surface = instance.create_surface(window.clone()).unwrap();
-
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: if options.high_performance_gpu {
-            wgpu::PowerPreference::HighPerformance
-        } else {
-            wgpu::PowerPreference::LowPower
-        },
-        compatible_surface: Some(&surface),
-        force_fallback_adapter: false,
-    }))
-    .unwrap();
-
-    // Configure wgpu for native storage texture read_write support (d3d11 level)
-    let mut required_features = wgpu::Features::empty();
-    if adapter
-        .features()
-        .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
-    {
-        required_features |= wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
-    }
-
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: None,
-        required_features,
-        required_limits: wgpu::Limits::default(),
-        memory_hints: Default::default(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        trace: wgpu::Trace::default(),
-    }))
-    .unwrap();
-
-    let device = Arc::new(device);
-    let queue = Arc::new(queue);
-
-    let pathfinder_device = PathfinderDevice::new(
-        device.clone(),
-        queue.clone(),
-        adapter.get_info().name,
-        adapter.get_info().backend.to_str().to_string(),
-    );
-
-    let mut config = surface
-        .get_default_config(
-            &adapter,
-            window.inner_size().width,
-            window.inner_size().height,
-        )
-        .unwrap();
-    // Use Rgba8Unorm to match blit pipeline format (instead of default Rgba8UnormSrgb)
-    config.format = wgpu::TextureFormat::Rgba8Unorm;
-    surface.configure(&device, &config);
-
-    let window_impl = WindowImpl {
-        window: window.clone(),
-        surface,
-        device: device.clone(),
-        queue: queue.clone(),
-        pathfinder_device,
-        config: RefCell::new(config),
-        resource_loader: EmbeddedResourceLoader::new(),
-        next_user_event_id: Cell::new(0),
-        pending_open_path: RefCell::new(None),
-    };
-
-    let window_size = window_impl.size();
-    let mut app = DemoApp::new(window_impl, window_size, options);
-
     event_loop.set_control_flow(ControlFlow::Poll);
 
-    let mut last_mouse_position = vec2i(0, 0);
-    let mut mouse_pressed = false;
-    let mut pending_events = vec![];
+    let mut runner = DemoRunner {
+        options,
+        app: None,
+        last_mouse_position: vec2i(0, 0),
+        mouse_pressed: false,
+        pending_events: vec![],
+    };
+    event_loop.run_app(&mut runner).unwrap();
+}
 
-    event_loop
-        .run(move |event, window_target| match event {
-            WinitEvent::WindowEvent { event, .. } => match event {
-                WindowEvent::CloseRequested => window_target.exit(),
-                WindowEvent::Resized(physical_size) => {
-                    if physical_size.width > 0 && physical_size.height > 0 {
-                        let mut config = app.window.config.borrow_mut();
-                        config.width = physical_size.width;
-                        config.height = physical_size.height;
-                        config.format = wgpu::TextureFormat::Rgba8Unorm;
-                        app.window.surface.configure(&app.window.device, &config);
-                        pending_events.push(Event::WindowResized(app.window.size()));
-                        app.window.window.request_redraw();
-                    }
-                }
-                WindowEvent::RedrawRequested => {
-                    {
-                        let config = app.window.config.borrow();
-                        if config.width == 0 || config.height == 0 {
-                            return;
-                        }
-                    }
-                    if let Some(path) = app.window.pending_open_path.borrow_mut().take() {
-                        pending_events.push(Event::OpenData(DataPath::Path(path)));
-                    }
-                    let scene_count = app.prepare_frame(pending_events.drain(..).collect());
-                    app.draw_scene();
-                    app.begin_compositing();
-                    for scene_index in 0..scene_count {
-                        app.composite_scene(scene_index);
-                    }
-                    app.finish_drawing_frame();
-                }
-                _ => {
-                    if let Some(pf_event) =
-                        map_winit_event(&event, &mut last_mouse_position, &mut mouse_pressed)
-                    {
-                        pending_events.push(pf_event);
-                        app.window.window.request_redraw();
-                    }
-                }
+struct DemoRunner {
+    options: Options,
+    app: Option<DemoApp<WindowImpl>>,
+    last_mouse_position: Vector2I,
+    mouse_pressed: bool,
+    pending_events: Vec<Event>,
+}
+
+impl ApplicationHandler for DemoRunner {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.app.is_some() {
+            return;
+        }
+
+        let window_attributes = WinitWindow::default_attributes()
+            .with_title("Pathfinder Demo")
+            .with_inner_size(LogicalSize::new(
+                DEFAULT_WINDOW_WIDTH as f64,
+                DEFAULT_WINDOW_HEIGHT as f64,
+            ));
+        let window = Arc::new(event_loop.create_window(window_attributes).unwrap());
+
+        let instance = wgpu::Instance::default();
+        let surface = instance.create_surface(window.clone()).unwrap();
+
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: if self.options.high_performance_gpu {
+                wgpu::PowerPreference::HighPerformance
+            } else {
+                wgpu::PowerPreference::LowPower
             },
-            WinitEvent::AboutToWait => {
-                app.window.window.request_redraw();
-            }
-            _ => {}
-        })
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+        }))
         .unwrap();
+
+        // Configure wgpu for native storage texture read_write support (d3d11 level)
+        let mut required_features = wgpu::Features::empty();
+        if adapter
+            .features()
+            .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+        {
+            required_features |= wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        }
+
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: None,
+            required_features,
+            required_limits: wgpu::Limits::default(),
+            memory_hints: Default::default(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            trace: wgpu::Trace::default(),
+        }))
+        .unwrap();
+
+        let device = Arc::new(device);
+        let queue = Arc::new(queue);
+
+        let pathfinder_device = PathfinderDevice::new(
+            device.clone(),
+            queue.clone(),
+            adapter.get_info().name,
+            adapter.get_info().backend.to_str().to_string(),
+        );
+
+        let mut config = surface
+            .get_default_config(
+                &adapter,
+                window.inner_size().width,
+                window.inner_size().height,
+            )
+            .unwrap();
+        let surface_caps = surface.get_capabilities(&adapter);
+        config.format = surface_caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| !f.is_srgb())
+            .unwrap_or(config.format);
+        surface.configure(&device, &config);
+
+        let surface_format = config.format;
+        let window_impl = WindowImpl {
+            window: window.clone(),
+            surface,
+            device: device.clone(),
+            queue: queue.clone(),
+            pathfinder_device,
+            config: RefCell::new(config),
+            resource_loader: EmbeddedResourceLoader::new(),
+            next_user_event_id: Cell::new(0),
+            pending_open_path: RefCell::new(None),
+        };
+
+        let window_size = window_impl.size();
+        let mut demo_app = DemoApp::new(window_impl, window_size, self.options.clone());
+        demo_app.set_surface_format(surface_format);
+        self.app = Some(demo_app);
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        let Some(app) = self.app.as_mut() else {
+            return;
+        };
+
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(physical_size) => {
+                if physical_size.width > 0 && physical_size.height > 0 {
+                    let mut config = app.window.config.borrow_mut();
+                    config.width = physical_size.width;
+                    config.height = physical_size.height;
+                    app.window.surface.configure(&app.window.device, &config);
+                    self.pending_events
+                        .push(Event::WindowResized(app.window.size()));
+                    app.window.window.request_redraw();
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                {
+                    let config = app.window.config.borrow();
+                    if config.width == 0 || config.height == 0 {
+                        return;
+                    }
+                }
+                if let Some(path) = app.window.pending_open_path.borrow_mut().take() {
+                    self.pending_events.push(Event::OpenData(DataPath::Path(path)));
+                }
+                let scene_count = app.prepare_frame(self.pending_events.drain(..).collect());
+                app.draw_scene();
+                app.begin_compositing();
+                for scene_index in 0..scene_count {
+                    app.composite_scene(scene_index);
+                }
+                app.finish_drawing_frame();
+            }
+            _ => {
+                if let Some(pf_event) = map_winit_event(
+                    &event,
+                    &mut self.last_mouse_position,
+                    &mut self.mouse_pressed,
+                ) {
+                    self.pending_events.push(pf_event);
+                    app.window.window.request_redraw();
+                }
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(app) = self.app.as_ref() {
+            app.window.window.request_redraw();
+        }
+    }
 }
 
 struct WindowImpl {

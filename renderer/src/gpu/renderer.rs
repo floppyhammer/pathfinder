@@ -505,6 +505,15 @@ impl Renderer {
             .get_texture(self.core.intermediate_dest_texture_id)
     }
 
+    /// Configures the blit pipeline to match the presentation surface's texture format.
+    pub fn set_surface_format(
+        &mut self,
+        resources: &dyn ResourceLoader,
+        format: wgpu::TextureFormat,
+    ) {
+        self.blit_pipeline = self.core.device.create_blit_pipeline(resources, format);
+    }
+
     /// Blit the intermediate destination texture to the given surface texture view.
     /// Uses the blit pipeline (blit.wgsl) to perform the copy via a render pass.
     pub fn blit_to_surface(&mut self, surface_view: &wgpu::TextureView, surface_size: Vector2I) {

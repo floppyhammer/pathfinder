@@ -208,6 +208,11 @@ impl<W> DemoApp<W> where W: Window {
         }
     }
 
+    pub fn set_surface_format(&mut self, format: wgpu::TextureFormat) {
+        self.renderer
+            .set_surface_format(self.window.resource_loader(), format);
+    }
+
     pub fn prepare_frame(&mut self, events: Vec<Event>) -> u32 {
         // Clear dirty flag.
         self.dirty = false;

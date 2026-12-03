@@ -40,10 +40,11 @@ use std::f32::consts::PI;
 use std::iter;
 use std::sync::Arc;
 use std::time::Instant;
-use winit::event::{Event, KeyEvent, WindowEvent};
-use winit::event_loop::{ControlFlow, EventLoop};
+use winit::application::ApplicationHandler;
+use winit::event::{KeyEvent, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
-use winit::window::WindowBuilder;
+use winit::window::{Window, WindowId};
 
 #[cfg(not(windows))]
 use jemallocator;
@@ -1741,67 +1742,256 @@ impl DemoData {
     }
 }
 
+struct NanoVgApp {
+    window: Option<Arc<Window>>,
+    surface: Option<wgpu::Surface<'static>>,
+    device: Option<Arc<wgpu::Device>>,
+    config: Option<wgpu::SurfaceConfiguration>,
+    hidpi_factor: f64,
+    demo_data: DemoData,
+    renderer: Option<Renderer>,
+    font_context: CanvasFontContext,
+    mouse_position: Vector2F,
+    start_time: Instant,
+    fps_graph: PerfGraph,
+    cpu_graph: PerfGraph,
+    gpu_graph: PerfGraph,
+    scene: Option<SceneProxy>,
+}
+
+impl ApplicationHandler for NanoVgApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+
+        let window_size = vec2i(WINDOW_WIDTH, WINDOW_HEIGHT);
+        let window = Arc::new(
+            event_loop
+                .create_window(
+                    Window::default_attributes()
+                        .with_title("NanoVG example port")
+                        .with_inner_size(winit::dpi::LogicalSize::new(
+                            window_size.x() as f64,
+                            window_size.y() as f64,
+                        )),
+                )
+                .unwrap(),
+        );
+
+        // Create a wgpu instance, surface, adapter, device, and queue.
+        let instance = wgpu::Instance::default();
+        let surface = instance.create_surface(window.clone()).unwrap();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+        }))
+        .unwrap();
+
+        let mut required_features = wgpu::Features::empty();
+        if adapter
+            .features()
+            .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+        {
+            required_features |= wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        }
+
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: None,
+            required_features,
+            required_limits: wgpu::Limits::default(),
+            memory_hints: Default::default(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            trace: wgpu::Trace::default(),
+        }))
+        .unwrap();
+
+        let device = Arc::new(device);
+        let queue = Arc::new(queue);
+
+        // Configure the surface.
+        let mut config = surface
+            .get_default_config(
+                &adapter,
+                window.inner_size().width,
+                window.inner_size().height,
+            )
+            .unwrap();
+        let surface_caps = surface.get_capabilities(&adapter);
+        config.format = surface_caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| !f.is_srgb())
+            .unwrap_or(config.format);
+        surface.configure(&device, &config);
+
+        // Get the real size of the window, taking HiDPI into account.
+        let hidpi_factor = window.scale_factor();
+        let physical_size = window.inner_size();
+        let framebuffer_size = vec2i(physical_size.width as i32, physical_size.height as i32);
+
+        // Create a Pathfinder GPU device.
+        let pathfinder_device = PathfinderDevice::new(
+            device.clone(),
+            queue.clone(),
+            adapter.get_info().name,
+            adapter.get_info().backend.to_str().to_string(),
+        );
+
+        // Create a Pathfinder renderer.
+        let resources = FilesystemResourceLoader::locate();
+        let level = RendererLevel::default_for_device(&pathfinder_device);
+        let options = RendererOptions {
+            dest: DestFramebuffer::full_window(framebuffer_size),
+            background_color: Some(rgbf(0.3, 0.3, 0.32)),
+            show_debug_ui: true,
+            ..RendererOptions::default()
+        };
+        let mut renderer = Renderer::new(pathfinder_device, &resources, level, options);
+        renderer.set_surface_format(&resources, config.format);
+        let scene = SceneProxy::new(renderer.level(), RayonExecutor);
+
+        self.window = Some(window);
+        self.surface = Some(surface);
+        self.device = Some(device);
+        self.config = Some(config);
+        self.hidpi_factor = hidpi_factor;
+        self.renderer = Some(renderer);
+        self.scene = Some(scene);
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        let (
+            Some(window),
+            Some(surface),
+            Some(device),
+            Some(config),
+            Some(renderer),
+            Some(scene),
+        ) = (
+            self.window.as_ref(),
+            self.surface.as_ref(),
+            self.device.as_ref(),
+            self.config.as_mut(),
+            self.renderer.as_mut(),
+            self.scene.as_mut(),
+        )
+        else {
+            return;
+        };
+
+        match event {
+            WindowEvent::CloseRequested
+            | WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        logical_key: Key::Named(NamedKey::Escape),
+                        ..
+                    },
+                ..
+            } => event_loop.exit(),
+
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse_position = vec2f(position.x as f32, position.y as f32);
+            }
+
+            WindowEvent::RedrawRequested => {
+                let physical_size = window.inner_size();
+                if physical_size.width == 0 || physical_size.height == 0 {
+                    return;
+                }
+                let framebuffer_size =
+                    vec2i(physical_size.width as i32, physical_size.height as i32);
+
+                // Make a canvas.
+                let mut context = Canvas::new(framebuffer_size.to_f32())
+                    .get_context_2d(self.font_context.clone());
+
+                // Start performance timing.
+                let frame_start_time = Instant::now();
+                let frame_start_elapsed_time = (frame_start_time - self.start_time).as_secs_f32();
+
+                // Render the demo.
+                context.scale(self.hidpi_factor as f32);
+                render_demo(
+                    &mut context,
+                    self.mouse_position / self.hidpi_factor as f32,
+                    vec2f(WINDOW_WIDTH as f32, WINDOW_HEIGHT as f32),
+                    frame_start_elapsed_time,
+                    self.hidpi_factor as f32,
+                    &self.demo_data,
+                );
+
+                // Render performance graphs.
+                let cpu_frame_elapsed_time = (Instant::now() - frame_start_time).as_secs_f32();
+                self.fps_graph.render(&mut context, vec2f(5.0, 5.0));
+                self.cpu_graph.render(&mut context, vec2f(210.0, 5.0));
+                self.gpu_graph.render(&mut context, vec2f(415.0, 5.0));
+
+                // Render the canvas to screen.
+                let canvas = context.into_canvas();
+                scene.replace_scene(canvas.into_scene());
+
+                renderer.options_mut().dest = DestFramebuffer::full_window(framebuffer_size);
+                scene.build_and_render(renderer, BuildOptions::default());
+
+                // Release renderer allocated GPU resources.
+                renderer.device().end_commands();
+
+                // Blit to the surface.
+                match surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(surface_texture) => {
+                        let view = surface_texture
+                            .texture
+                            .create_view(&wgpu::TextureViewDescriptor::default());
+                        renderer.blit_to_surface(&view, framebuffer_size);
+                        surface_texture.present();
+                    }
+                    _ => {}
+                }
+
+                // Add stats to performance graphs.
+                if let Some(gpu_time) = renderer.last_rendering_time() {
+                    let cpu_build_time = renderer.stats().cpu_build_time.as_secs_f32();
+                    let gpu_time = gpu_time.total_time().as_secs_f32();
+                    self.fps_graph
+                        .push(cpu_frame_elapsed_time + cpu_build_time.max(gpu_time));
+                    self.cpu_graph.push(cpu_frame_elapsed_time + cpu_build_time);
+                    self.gpu_graph.push(gpu_time);
+                }
+            }
+
+            WindowEvent::Resized(physical_size) => {
+                if physical_size.width > 0 && physical_size.height > 0 {
+                    config.width = physical_size.width;
+                    config.height = physical_size.height;
+                    surface.configure(device, config);
+                    window.request_redraw();
+                }
+            }
+
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(window) = self.window.as_ref() {
+            window.request_redraw();
+        }
+    }
+}
+
 fn main() {
     // Open a window.
     let event_loop = EventLoop::new().unwrap();
-    let window_size = vec2i(WINDOW_WIDTH, WINDOW_HEIGHT);
-    let window = Arc::new(
-        WindowBuilder::new()
-            .with_title("NanoVG example port")
-            .with_inner_size(winit::dpi::LogicalSize::new(
-                window_size.x() as f64,
-                window_size.y() as f64,
-            ))
-            .build(&event_loop)
-            .unwrap(),
-    );
-
-    // Create a wgpu instance, surface, adapter, device, and queue.
-    let instance = wgpu::Instance::default();
-    let surface = instance.create_surface(window.clone()).unwrap();
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::LowPower,
-        compatible_surface: Some(&surface),
-        force_fallback_adapter: false,
-    }))
-    .unwrap();
-
-    let mut required_features = wgpu::Features::empty();
-    if adapter
-        .features()
-        .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
-    {
-        required_features |= wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
-    }
-
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: None,
-        required_features,
-        required_limits: wgpu::Limits::default(),
-        memory_hints: Default::default(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        trace: wgpu::Trace::default(),
-    }))
-    .unwrap();
-
-    let device = Arc::new(device);
-    let queue = Arc::new(queue);
-
-    // Configure the surface.
-    let mut config = surface
-        .get_default_config(
-            &adapter,
-            window.inner_size().width,
-            window.inner_size().height,
-        )
-        .unwrap();
-    config.format = wgpu::TextureFormat::Rgba8Unorm;
-    surface.configure(&device, &config);
-
-    // Get the real size of the window, taking HiDPI into account.
-    let hidpi_factor = window.scale_factor();
-    let physical_size = window.inner_size();
-    let framebuffer_size = vec2i(physical_size.width as i32, physical_size.height as i32);
+    event_loop.set_control_flow(ControlFlow::Poll);
 
     // Load demo data.
     let resources = FilesystemResourceLoader::locate();
@@ -1821,155 +2011,25 @@ fn main() {
     ];
     let demo_data = DemoData::load(&resources);
 
-    // Create a Pathfinder GPU device.
-    let pathfinder_device = PathfinderDevice::new(
-        device.clone(),
-        queue.clone(),
-        adapter.get_info().name,
-        adapter.get_info().backend.to_str().to_string(),
-    );
-
-    // Create a Pathfinder renderer.
-    let level = RendererLevel::default_for_device(&pathfinder_device);
-    let options = RendererOptions {
-        dest: DestFramebuffer::full_window(framebuffer_size),
-        background_color: Some(rgbf(0.3, 0.3, 0.32)),
-        show_debug_ui: true,
-        ..RendererOptions::default()
-    };
-    let mut renderer = Renderer::new(pathfinder_device, &resources, level, options);
-
     // Initialize font state.
     let font_source = Arc::new(MemSource::from_fonts(font_data.into_iter()).unwrap());
     let font_context = CanvasFontContext::new(font_source.clone());
 
-    // Initialize general state.
-    let mut mouse_position = Vector2F::zero();
-    let start_time = Instant::now();
-
-    // Initialize performance graphs.
-    let mut fps_graph = PerfGraph::new(GraphStyle::FPS, "Frame Time");
-    let mut cpu_graph = PerfGraph::new(GraphStyle::MS, "CPU Time");
-    let mut gpu_graph = PerfGraph::new(GraphStyle::MS, "GPU Time");
-
-    // Initialize scene proxy.
-    let mut scene = SceneProxy::new(renderer.level(), RayonExecutor);
-
-    event_loop
-        .run(move |event, window_target| {
-            window_target.set_control_flow(ControlFlow::Poll);
-
-            match event {
-                Event::WindowEvent {
-                    event: WindowEvent::CloseRequested,
-                    ..
-                }
-                | Event::WindowEvent {
-                    event:
-                        WindowEvent::KeyboardInput {
-                            event:
-                                KeyEvent {
-                                    logical_key: Key::Named(NamedKey::Escape),
-                                    ..
-                                },
-                            ..
-                        },
-                    ..
-                } => window_target.exit(),
-
-                Event::WindowEvent {
-                    event: WindowEvent::CursorMoved { position, .. },
-                    ..
-                } => {
-                    mouse_position = vec2f(position.x as f32, position.y as f32);
-                }
-
-                Event::WindowEvent {
-                    event: WindowEvent::RedrawRequested,
-                    ..
-                } => {
-                    let physical_size = window.inner_size();
-                    if physical_size.width == 0 || physical_size.height == 0 {
-                        return;
-                    }
-                    let framebuffer_size =
-                        vec2i(physical_size.width as i32, physical_size.height as i32);
-
-                    // Make a canvas.
-                    let mut context =
-                        Canvas::new(framebuffer_size.to_f32()).get_context_2d(font_context.clone());
-
-                    // Start performance timing.
-                    let frame_start_time = Instant::now();
-                    let frame_start_elapsed_time = (frame_start_time - start_time).as_secs_f32();
-
-                    // Render the demo.
-                    context.scale(hidpi_factor as f32);
-                    render_demo(
-                        &mut context,
-                        mouse_position / hidpi_factor as f32,
-                        vec2f(WINDOW_WIDTH as f32, WINDOW_HEIGHT as f32),
-                        frame_start_elapsed_time,
-                        hidpi_factor as f32,
-                        &demo_data,
-                    );
-
-                    // Render performance graphs.
-                    let cpu_frame_elapsed_time = (Instant::now() - frame_start_time).as_secs_f32();
-                    fps_graph.render(&mut context, vec2f(5.0, 5.0));
-                    cpu_graph.render(&mut context, vec2f(210.0, 5.0));
-                    gpu_graph.render(&mut context, vec2f(415.0, 5.0));
-
-                    // Render the canvas to screen.
-                    let canvas = context.into_canvas();
-                    scene.replace_scene(canvas.into_scene());
-
-                    renderer.options_mut().dest = DestFramebuffer::full_window(framebuffer_size);
-                    scene.build_and_render(&mut renderer, BuildOptions::default());
-
-                    // Release renderer allocated GPU resources.
-                    renderer.device().end_commands();
-
-                    // Blit to the surface.
-                    match surface.get_current_texture() {
-                        wgpu::CurrentSurfaceTexture::Success(surface_texture) => {
-                            let view = surface_texture
-                                .texture
-                                .create_view(&wgpu::TextureViewDescriptor::default());
-                            renderer.blit_to_surface(&view, framebuffer_size);
-                            surface_texture.present();
-                        }
-                        _ => {}
-                    }
-
-                    // Add stats to performance graphs.
-                    if let Some(gpu_time) = renderer.last_rendering_time() {
-                        let cpu_build_time = renderer.stats().cpu_build_time.as_secs_f32();
-                        let gpu_time = gpu_time.total_time().as_secs_f32();
-                        fps_graph.push(cpu_frame_elapsed_time + cpu_build_time.max(gpu_time));
-                        cpu_graph.push(cpu_frame_elapsed_time + cpu_build_time);
-                        gpu_graph.push(gpu_time);
-                    }
-                }
-
-                Event::WindowEvent {
-                    event: WindowEvent::Resized(physical_size),
-                    ..
-                } => {
-                    if physical_size.width > 0 && physical_size.height > 0 {
-                        config.width = physical_size.width;
-                        config.height = physical_size.height;
-                        surface.configure(&device, &config);
-                        window.request_redraw();
-                    }
-                }
-
-                Event::AboutToWait => {
-                    window.request_redraw();
-                }
-
-                _ => {}
-            }
-        })
-        .unwrap();
+    let mut app = NanoVgApp {
+        window: None,
+        surface: None,
+        device: None,
+        config: None,
+        hidpi_factor: 1.0,
+        demo_data,
+        renderer: None,
+        font_context,
+        mouse_position: Vector2F::zero(),
+        start_time: Instant::now(),
+        fps_graph: PerfGraph::new(GraphStyle::FPS, "Frame Time"),
+        cpu_graph: PerfGraph::new(GraphStyle::MS, "CPU Time"),
+        gpu_graph: PerfGraph::new(GraphStyle::MS, "GPU Time"),
+        scene: None,
+    };
+    event_loop.run_app(&mut app).unwrap();
 }
