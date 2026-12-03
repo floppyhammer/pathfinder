@@ -1087,6 +1087,21 @@ impl Renderer {
         self.core.level
     }
 
+    /// Switches the renderer API level (`D3D9` / `D3D11`) at runtime.
+    pub fn set_level(&mut self, level: RendererLevel) {
+        if self.core.level == level {
+            return;
+        }
+        self.core.level = level;
+        if let Some(storage) = self.core.mask_storage.take() {
+            self.core.allocator.free_texture(storage.texture_id);
+        }
+        #[cfg(feature = "ui")]
+        if let Some(ref mut debug_ui_presenter) = self.debug_ui_presenter {
+            debug_ui_presenter.set_renderer_level(level);
+        }
+    }
+
     pub fn draw_render_target(&self) -> RenderTarget {
         self.core.draw_render_target()
     }

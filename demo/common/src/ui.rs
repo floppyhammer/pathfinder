@@ -16,6 +16,7 @@ use pathfinder_geometry::vector::{vec2i, Vector2I};
 use pathfinder_gpu::allocator::GpuMemoryAllocator;
 use pathfinder_gpu::{Device, Texture, TextureDataRef};
 use pathfinder_renderer::gpu::debug::DebugUiPresenter;
+use pathfinder_renderer::gpu::options::RendererLevel;
 use pathfinder_resources::ResourceLoader;
 use pathfinder_ui::{BUTTON_HEIGHT, BUTTON_TEXT_OFFSET, BUTTON_WIDTH, FONT_ASCENT, PADDING};
 use pathfinder_ui::{TEXT_COLOR, TOOLTIP_HEIGHT, WINDOW_COLOR};
@@ -73,6 +74,7 @@ pub struct DemoUIModel {
     pub grayscale_effect_enabled: bool,
     pub hue_rotate_effect_enabled: bool,
     pub blur_effect_enabled: bool,
+    pub gpu_rendering_enabled: bool,
     pub rotation: i32,
     pub message: String,
 }
@@ -84,6 +86,7 @@ impl DemoUIModel {
             grayscale_effect_enabled: false,
             hue_rotate_effect_enabled: false,
             blur_effect_enabled: false,
+            gpu_rendering_enabled: options.renderer_level != Some(RendererLevel::D3D9),
             rotation: SLIDER_WIDTH / 2,
             message: String::new(),
         }
@@ -296,7 +299,44 @@ impl DemoUIPresenter {
         position += vec2i(BUTTON_WIDTH + PADDING, 0);
 
         // Draw zoom control.
-        self.draw_zoom_control(device, allocator, debug_ui_presenter, position, action);
+        let zoom_width =
+            self.draw_zoom_control(device, allocator, debug_ui_presenter, position, action);
+        position += vec2i(zoom_width + PADDING, 0);
+
+        // Draw CPU/GPU render mode switch.
+        self.draw_render_mode_switch(device, allocator, debug_ui_presenter, position, action, model);
+    }
+
+    fn draw_render_mode_switch(
+        &self,
+        device: &Device,
+        allocator: &mut GpuMemoryAllocator,
+        debug_ui_presenter: &mut DebugUiPresenter,
+        position: Vector2I,
+        action: &mut UIAction,
+        model: &mut DemoUIModel,
+    ) {
+        let switch_width = debug_ui_presenter.ui_presenter.measure_segmented_control(2);
+        let switch_rect = RectI::new(position, vec2i(switch_width, BUTTON_HEIGHT));
+        debug_ui_presenter.ui_presenter.draw_tooltip(
+            device,
+            allocator,
+            "Render Mode",
+            switch_rect,
+        );
+
+        let new_value = debug_ui_presenter.ui_presenter.draw_text_switch(
+            device,
+            allocator,
+            position,
+            &["CPU", "GPU"],
+            model.gpu_rendering_enabled as u8,
+        ) != 0;
+
+        if new_value != model.gpu_rendering_enabled {
+            *action = UIAction::RendererLevelChanged;
+            model.gpu_rendering_enabled = new_value;
+        }
     }
 
     fn draw_zoom_control(
@@ -306,7 +346,7 @@ impl DemoUIPresenter {
         debug_ui_presenter: &mut DebugUiPresenter,
         position: Vector2I,
         action: &mut UIAction,
-    ) {
+    ) -> i32 {
         let zoom_segmented_control_width =
             debug_ui_presenter.ui_presenter.measure_segmented_control(3);
         let zoom_segmented_control_rect =
@@ -333,6 +373,8 @@ impl DemoUIPresenter {
             Some(2) => *action = UIAction::ZoomOut,
             _ => {}
         }
+
+        zoom_segmented_control_width
     }
 
     fn draw_message_text(
@@ -733,6 +775,7 @@ pub enum UIAction {
     None,
     ModelChanged,
     EffectsChanged,
+    RendererLevelChanged,
     TakeScreenshot(ScreenshotInfo),
     ZoomIn,
     ZoomActualSize,

@@ -70,6 +70,10 @@ impl DebugUiPresenter {
         }
     }
 
+    pub(crate) fn set_renderer_level(&mut self, renderer_level: RendererLevel) {
+        self.renderer_level = renderer_level;
+    }
+
     pub(crate) fn add_sample(&mut self, stats: RenderStats, rendering_time: RenderTime) {
         self.cpu_samples.push(stats);
         self.gpu_samples.push(rendering_time);

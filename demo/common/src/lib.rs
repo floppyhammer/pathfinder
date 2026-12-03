@@ -438,6 +438,16 @@ impl<W> DemoApp<W> where W: Window {
                 self.scene_proxy.replace_scene(scene);
                 self.dirty = true;
             }
+            UIAction::RendererLevelChanged => {
+                let new_level = if self.ui_model.gpu_rendering_enabled {
+                    RendererLevel::D3D11
+                } else {
+                    RendererLevel::D3D9
+                };
+                self.renderer.set_level(new_level);
+                self.scene_proxy.set_renderer_level(new_level);
+                self.dirty = true;
+            }
             UIAction::TakeScreenshot(ref info) => {
                 self.pending_screenshot_info = Some((*info).clone());
                 self.dirty = true;

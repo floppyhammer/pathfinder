@@ -77,6 +77,12 @@ impl SceneProxy {
         self.sender.send(MainToWorkerMsg::ReplaceScene(new_scene)).unwrap();
     }
 
+    /// Sets the renderer GPU API level (`D3D9` or `D3D11`) used to build subsequent frames.
+    #[inline]
+    pub fn set_renderer_level(&self, new_level: RendererLevel) {
+        self.sender.send(MainToWorkerMsg::SetRendererLevel(new_level)).unwrap();
+    }
+
     /// Sets the view box of the scene, which defines the visible rectangle.
     #[inline]
     pub fn set_view_box(&self, new_view_box: RectF) {
@@ -137,6 +143,10 @@ fn scene_thread<E>(mut scene: Scene,
             MainToWorkerMsg::ReplaceScene(new_scene) => scene = new_scene,
             MainToWorkerMsg::CopyScene(sender) => sender.send(scene.clone()).unwrap(),
             MainToWorkerMsg::SetViewBox(new_view_box) => scene.set_view_box(new_view_box),
+            MainToWorkerMsg::SetRendererLevel(new_level) => {
+                sink.renderer_level = new_level;
+                sink.last_scene = None;
+            }
             MainToWorkerMsg::Build(options) => scene.build(options, &mut sink, &executor),
         }
     }
@@ -146,5 +156,6 @@ enum MainToWorkerMsg {
     ReplaceScene(Scene),
     CopyScene(Sender<Scene>),
     SetViewBox(RectF),
+    SetRendererLevel(RendererLevel),
     Build(BuildOptions),
 }
