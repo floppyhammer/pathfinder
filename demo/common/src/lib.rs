@@ -18,16 +18,14 @@ use crate::concurrent::DemoExecutor;
 use crate::ui::{DemoUIModel, DemoUIPresenter, ScreenshotInfo, ScreenshotType, UIAction};
 use crate::window::{DataPath, Event, Keycode, View, Window, WindowSize};
 use clap::{App, Arg};
-use pathfinder_content::effects::PatternFilter;
-use pathfinder_content::effects::DEFRINGING_KERNEL_CORE_GRAPHICS;
-use pathfinder_content::effects::STEM_DARKENING_FACTORS;
+use pathfinder_color::matrix::ColorMatrix;
+use pathfinder_content::effects::{BlurDirection, PatternFilter};
 use pathfinder_content::outline::Outline;
 use pathfinder_content::pattern::Pattern;
-use pathfinder_content::render_target::RenderTargetId;
 use pathfinder_export::{Export, FileFormat};
 use pathfinder_geometry::rect::{RectF, RectI};
 use pathfinder_geometry::transform2d::Transform2F;
-use pathfinder_geometry::vector::{vec2f, vec2i, Vector2F, Vector2I};
+use pathfinder_geometry::vector::{vec2i, Vector2F, Vector2I};
 use pathfinder_renderer::concurrent::scene_proxy::SceneProxy;
 use pathfinder_renderer::gpu::options::RendererOptions;
 use pathfinder_renderer::gpu::options::{DestFramebuffer, RendererLevel};
@@ -53,8 +51,6 @@ const CAMERA_SCALE_SPEED_2D: f32 = 6.0;
 // How much the scene is scaled when a zoom button is clicked.
 const CAMERA_ZOOM_AMOUNT_2D: f32 = 0.1;
 
-const APPROX_FONT_SIZE: f32 = 16.0;
-
 const MESSAGE_TIMEOUT_SECS: u64 = 5;
 
 pub mod window;
@@ -79,6 +75,7 @@ pub struct DemoApp<W> where W: Window {
     content: Content,
     scene_metadata: SceneMetadata,
     render_transform: Option<RenderTransform>,
+    last_filter_transform: Option<Transform2F>,
 
     camera: Camera,
     frame_counter: u32,
@@ -124,18 +121,24 @@ impl<W> DemoApp<W> where W: Window {
             show_debug_ui: true,
         };
 
-        let filter = build_filter(&ui_model);
+        let filters = build_filters(&ui_model);
 
         let viewport = window.viewport(View::Mono);
         let mut content = load_scene(resources, &options.input_path);
 
-        let (mut scene, message) = content.render(viewport.size(), filter);
+        let (mut scene, message) = content.render(viewport.size(), &[], Transform2F::default());
 
         let renderer = Renderer::new(device, resources, level, render_options);
 
         let scene_metadata = SceneMetadata::new_clipping_view_box(&mut scene,
                                                                   viewport.size());
         let camera = Camera::new(scene_metadata.view_box, viewport.size());
+        if !filters.is_empty() {
+            let (filtered_scene, _) =
+                content.render(viewport.size(), &filters, camera.transform);
+            scene = filtered_scene;
+            SceneMetadata::new_clipping_view_box(&mut scene, viewport.size());
+        }
 
         let scene_proxy = SceneProxy::from_scene(scene, level, executor);
 
@@ -159,6 +162,11 @@ impl<W> DemoApp<W> where W: Window {
             content,
             scene_metadata,
             render_transform: None,
+            last_filter_transform: if filters.is_empty() {
+                None
+            } else {
+                Some(camera.transform)
+            },
 
             camera,
             frame_counter: 0,
@@ -204,17 +212,23 @@ impl<W> DemoApp<W> where W: Window {
     }
 
     fn build_scene(&mut self) {
+        let filters = build_filters(&self.ui_model);
+        if !filters.is_empty() && self.last_filter_transform != Some(self.camera.transform) {
+            let viewport_size = self.window.viewport(View::Mono).size();
+            let (mut scene, _) =
+                self.content.render(viewport_size, &filters, self.camera.transform);
+            self.scene_metadata =
+                SceneMetadata::new_clipping_view_box(&mut scene, viewport_size);
+            self.scene_proxy.replace_scene(scene);
+            self.last_filter_transform = Some(self.camera.transform);
+        }
+
         self.render_transform = Some(RenderTransform::Transform2D(self.camera.transform));
 
         let build_options = BuildOptions {
             transform: self.render_transform.clone().unwrap(),
-            dilation: if self.ui_model.stem_darkening_effect_enabled {
-                let font_size = APPROX_FONT_SIZE * self.window_size.scale_factor;
-                vec2f(STEM_DARKENING_FACTORS[0], STEM_DARKENING_FACTORS[1]) * font_size
-            } else {
-                Vector2F::zero()
-            },
-            subpixel_aa_enabled: self.ui_model.subpixel_aa_effect_enabled,
+            dilation: Vector2F::zero(),
+            subpixel_aa_enabled: false,
         };
 
         self.scene_proxy.build(build_options);
@@ -278,16 +292,27 @@ impl<W> DemoApp<W> where W: Window {
 
                 Event::OpenData(ref data_path) => {
                     let viewport = self.window.viewport(View::Mono);
-                    let filter = build_filter(&self.ui_model);
+                    let filters = build_filters(&self.ui_model);
                     self.content = load_scene(self.window.resource_loader(), data_path);
 
-                    let (mut scene, message) = self.content.render(viewport.size(), filter);
+                    let (mut scene, message) =
+                        self.content.render(viewport.size(), &[], Transform2F::default());
                     self.ui_model.message = message;
 
                     let viewport_size = viewport.size();
                     self.scene_metadata =
                         SceneMetadata::new_clipping_view_box(&mut scene, viewport_size);
                     self.camera = Camera::new(self.scene_metadata.view_box, viewport_size);
+
+                    if !filters.is_empty() {
+                        let (mut filtered_scene, _) =
+                            self.content.render(viewport_size, &filters, self.camera.transform);
+                        SceneMetadata::new_clipping_view_box(&mut filtered_scene, viewport_size);
+                        scene = filtered_scene;
+                        self.last_filter_transform = Some(self.camera.transform);
+                    } else {
+                        self.last_filter_transform = None;
+                    }
 
                     self.scene_proxy.replace_scene(scene);
 
@@ -400,10 +425,16 @@ impl<W> DemoApp<W> where W: Window {
             UIAction::ModelChanged => self.dirty = true,
             UIAction::EffectsChanged => {
                 let viewport_size = self.window.viewport(View::Mono).size();
-                let filter = build_filter(&self.ui_model);
-                let (mut scene, _) = self.content.render(viewport_size, filter);
+                let filters = build_filters(&self.ui_model);
+                let (mut scene, _) =
+                    self.content.render(viewport_size, &filters, self.camera.transform);
                 self.scene_metadata =
                     SceneMetadata::new_clipping_view_box(&mut scene, viewport_size);
+                self.last_filter_transform = if filters.is_empty() {
+                    None
+                } else {
+                    Some(self.camera.transform)
+                };
                 self.scene_proxy.replace_scene(scene);
                 self.dirty = true;
             }
@@ -573,10 +604,15 @@ pub enum UIVisibility {
 }
 
 impl Content {
-    fn render(&mut self, viewport_size: Vector2I, filter: Option<PatternFilter>) -> (Scene, String) {
+    fn render(
+        &mut self,
+        viewport_size: Vector2I,
+        filters: &[PatternFilter],
+        camera_transform: Transform2F,
+    ) -> (Scene, String) {
         match *self {
             Content::Svg(ref tree) => {
-                let built_svg = build_svg_tree(&tree, viewport_size, filter);
+                let built_svg = build_svg_tree(tree, viewport_size, filters, camera_transform);
                 let message = get_svg_building_message(&built_svg);
                 (built_svg.scene, message)
             }
@@ -600,42 +636,49 @@ fn load_scene(resource_loader: &dyn ResourceLoader,
     }
 }
 
-// FIXME(pcwalton): Rework how transforms work in the demo. The transform affects the final
-// composite steps, breaking this approach.
-fn build_svg_tree(tree: &SvgTree, viewport_size: Vector2I, filter: Option<PatternFilter>) -> SVGScene {
-    let mut scene = Scene::new();
-    let filter_info = filter.map(|filter| {
-        let scale = match filter {
-            PatternFilter::Text { defringing_kernel: Some(_), .. } => vec2i(3, 1),
-            _ => vec2i(1, 1),
-        };
-        let name = "Text".to_owned();
-        let render_target_size = viewport_size * scale;
-        let render_target = RenderTarget::new(render_target_size, name);
-        let render_target_id = scene.push_render_target(render_target);
-        FilterInfo { filter, render_target_id, render_target_size }
-    });
+fn build_svg_tree(
+    tree: &SvgTree,
+    viewport_size: Vector2I,
+    filters: &[PatternFilter],
+    camera_transform: Transform2F,
+) -> SVGScene {
+    if filters.is_empty() {
+        return SVGScene::from_tree_and_scene(tree, Scene::new());
+    }
 
-    let mut built_svg = SVGScene::from_tree_and_scene(&tree, scene);
-    if let Some(FilterInfo { filter, render_target_id, render_target_size }) = filter_info {
-        let mut pattern = Pattern::from_render_target(render_target_id, render_target_size);
+    let mut scene = Scene::new();
+    let mut current_rt_id =
+        scene.push_render_target(RenderTarget::new(viewport_size, "Filter0".to_owned()));
+    let mut built_svg = SVGScene::from_tree_and_scene(tree, scene);
+
+    let inv_transform = camera_transform.inverse();
+    let full_rect = Outline::from_rect(
+        inv_transform * RectI::new(vec2i(0, 0), viewport_size).to_f32(),
+    );
+    for (index, &filter) in filters.iter().enumerate() {
+        built_svg.scene.pop_render_target();
+
+        let next_rt_id = if index + 1 < filters.len() {
+            Some(built_svg.scene.push_render_target(RenderTarget::new(
+                viewport_size,
+                format!("Filter{}", index + 1),
+            )))
+        } else {
+            None
+        };
+
+        let mut pattern = Pattern::from_render_target(current_rt_id, viewport_size);
+        pattern.apply_transform(inv_transform);
         pattern.set_filter(Some(filter));
         let paint_id = built_svg.scene.push_paint(&Paint::from_pattern(pattern));
+        built_svg.scene.push_draw_path(DrawPath::new(full_rect.clone(), paint_id));
 
-        let outline = Outline::from_rect(RectI::new(vec2i(0, 0), viewport_size).to_f32());
-        let path = DrawPath::new(outline, paint_id);
-
-        built_svg.scene.pop_render_target();
-        built_svg.scene.push_draw_path(path);
+        if let Some(next_id) = next_rt_id {
+            current_rt_id = next_id;
+        }
     }
 
-    return built_svg;
-
-    struct FilterInfo {
-        filter: PatternFilter,
-        render_target_id: RenderTargetId,
-        render_target_size: Vector2I,
-    }
+    built_svg
 }
 
 fn center_of_window(window_size: &WindowSize) -> Vector2F {
@@ -715,20 +758,26 @@ impl SceneMetadata {
     }
 }
 
-fn build_filter(ui_model: &DemoUIModel) -> Option<PatternFilter> {
-    if !ui_model.gamma_correction_effect_enabled && !ui_model.subpixel_aa_effect_enabled {
-        return None;
+fn build_filters(ui_model: &DemoUIModel) -> Vec<PatternFilter> {
+    let mut filters = Vec::new();
+    if ui_model.blur_effect_enabled {
+        const BLUR_SIGMA: f32 = 4.0;
+        filters.push(PatternFilter::Blur {
+            direction: BlurDirection::X,
+            sigma: BLUR_SIGMA,
+        });
+        filters.push(PatternFilter::Blur {
+            direction: BlurDirection::Y,
+            sigma: BLUR_SIGMA,
+        });
     }
-
-    Some(PatternFilter::Text {
-        fg_color: ui_model.foreground_color().to_f32(),
-        bg_color: ui_model.background_color().to_f32(),
-        gamma_correction: ui_model.gamma_correction_effect_enabled,
-        defringing_kernel: if ui_model.subpixel_aa_effect_enabled {
-            // TODO(pcwalton): Select FreeType defringing kernel as necessary.
-            Some(DEFRINGING_KERNEL_CORE_GRAPHICS)
-        } else {
-            None
-        }
-    })
+    if ui_model.hue_rotate_effect_enabled {
+        filters.push(PatternFilter::ColorMatrix(ColorMatrix::hue_rotate(
+            std::f32::consts::FRAC_PI_2,
+        )));
+    }
+    if ui_model.grayscale_effect_enabled {
+        filters.push(PatternFilter::ColorMatrix(ColorMatrix::saturate(0.0)));
+    }
+    filters
 }

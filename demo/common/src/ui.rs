@@ -70,9 +70,9 @@ static SCREENSHOT_PNG_NAME: &'static str = "demo-screenshot";
 
 pub struct DemoUIModel {
     pub background_color: BackgroundColor,
-    pub gamma_correction_effect_enabled: bool,
-    pub stem_darkening_effect_enabled: bool,
-    pub subpixel_aa_effect_enabled: bool,
+    pub grayscale_effect_enabled: bool,
+    pub hue_rotate_effect_enabled: bool,
+    pub blur_effect_enabled: bool,
     pub rotation: i32,
     pub message: String,
 }
@@ -81,9 +81,9 @@ impl DemoUIModel {
     pub fn new(options: &Options) -> DemoUIModel {
         DemoUIModel {
             background_color: options.background_color,
-            gamma_correction_effect_enabled: false,
-            stem_darkening_effect_enabled: false,
-            subpixel_aa_effect_enabled: false,
+            grayscale_effect_enabled: false,
+            hue_rotate_effect_enabled: false,
+            blur_effect_enabled: false,
             rotation: SLIDER_WIDTH / 2,
             message: String::new(),
         }
@@ -91,14 +91,6 @@ impl DemoUIModel {
 
     fn rotation(&self) -> f32 {
         (self.rotation as f32 / SLIDER_WIDTH as f32 * 2.0 - 1.0) * PI
-    }
-
-    // Only relevant if in monochrome mode.
-    pub fn foreground_color(&self) -> ColorU {
-        match self.background_color {
-            BackgroundColor::Light | BackgroundColor::Transparent => ColorU::black(),
-            BackgroundColor::Dark => ColorU::white(),
-        }
     }
 
     pub fn background_color(&self) -> ColorU {
@@ -401,30 +393,30 @@ impl DemoUIPresenter {
             allocator,
             action,
             debug_ui_presenter,
-            "Gamma Correction",
+            "Grayscale",
             0,
             effects_panel_y,
-            &mut model.gamma_correction_effect_enabled,
+            &mut model.grayscale_effect_enabled,
         );
         self.draw_effects_switch(
             device,
             allocator,
             action,
             debug_ui_presenter,
-            "Stem Darkening",
+            "Hue Rotate",
             1,
             effects_panel_y,
-            &mut model.stem_darkening_effect_enabled,
+            &mut model.hue_rotate_effect_enabled,
         );
         self.draw_effects_switch(
             device,
             allocator,
             action,
             debug_ui_presenter,
-            "Subpixel AA",
+            "Gaussian Blur",
             2,
             effects_panel_y,
-            &mut model.subpixel_aa_effect_enabled,
+            &mut model.blur_effect_enabled,
         );
     }
 
