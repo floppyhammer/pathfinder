@@ -617,18 +617,10 @@ impl Palette {
                 }) => transform.inverse(),
                 PaintContents::Pattern(ref pattern) => {
                     match pattern.source() {
-                        PatternSource::Image(_) => {
+                        PatternSource::Image(_) | PatternSource::RenderTarget { .. } => {
                             let texture_origin_uv =
                                 rect_to_uv(texture_rect, texture_scale).origin();
                             Transform2F::from_scale(texture_scale).translate(texture_origin_uv) *
-                                pattern.transform().inverse()
-                        }
-                        PatternSource::RenderTarget { .. } => {
-                            // FIXME(pcwalton): Only do this in GL, not Metal!
-                            let texture_origin_uv =
-                                rect_to_uv(texture_rect, texture_scale).lower_left();
-                            Transform2F::from_translation(texture_origin_uv) *
-                                Transform2F::from_scale(texture_scale * vec2f(1.0, -1.0)) *
                                 pattern.transform().inverse()
                         }
                     }

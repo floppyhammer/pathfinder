@@ -255,7 +255,8 @@ impl RendererD3D11 {
     }
 
     fn allocate_z_buffer(&mut self, core: &mut RendererCore) -> BufferID {
-        let count = core.tile_size().area() as u64 + FILL_INDIRECT_DRAW_PARAMS_SIZE as u64;
+        let count =
+            core.framebuffer_tile_size().area() as u64 + FILL_INDIRECT_DRAW_PARAMS_SIZE as u64;
         core.allocator.allocate_buffer::<i32>(
             &core.device,
             count,
@@ -267,7 +268,7 @@ impl RendererD3D11 {
     }
 
     fn allocate_first_tile_map(&mut self, core: &mut RendererCore) -> BufferID {
-        let count = core.tile_size().area() as u64;
+        let count = core.framebuffer_tile_size().area() as u64;
         core.allocator.allocate_buffer::<FirstTileD3D11>(
             &core.device,
             count,
@@ -909,7 +910,7 @@ impl RendererD3D11 {
             .get_buffer(propagate_metadata_buffer_ids.backdrops);
 
         let z_buffer = core.allocator.get_buffer(z_buffer_id);
-        let z_buffer_size = core.tile_size();
+        let z_buffer_size = core.framebuffer_tile_size();
         let tile_area = z_buffer_size.area() as usize;
         core.device.upload_to_buffer(
             z_buffer,
