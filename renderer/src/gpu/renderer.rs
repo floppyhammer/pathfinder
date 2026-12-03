@@ -1092,6 +1092,8 @@ impl Renderer {
         if self.core.level == level {
             return;
         }
+        // D3D9 (Rgba16Float) and D3D11 (Rgba8Unorm) use different mask texture formats,
+        // so drop the current mask storage to force reallocation on the next frame.
         self.core.level = level;
         if let Some(storage) = self.core.mask_storage.take() {
             self.core.allocator.free_texture(storage.texture_id);
