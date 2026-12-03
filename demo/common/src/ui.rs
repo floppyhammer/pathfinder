@@ -8,7 +8,6 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use crate::camera::Mode;
 use crate::window::Window;
 use crate::{BackgroundColor, Options};
 use pathfinder_color::ColorU;
@@ -70,7 +69,6 @@ static BACKGROUND_PNG_NAME: &'static str = "demo-background";
 static SCREENSHOT_PNG_NAME: &'static str = "demo-screenshot";
 
 pub struct DemoUIModel {
-    pub mode: Mode,
     pub background_color: BackgroundColor,
     pub gamma_correction_effect_enabled: bool,
     pub stem_darkening_effect_enabled: bool,
@@ -82,7 +80,6 @@ pub struct DemoUIModel {
 impl DemoUIModel {
     pub fn new(options: &Options) -> DemoUIModel {
         DemoUIModel {
-            mode: options.mode,
             background_color: options.background_color,
             gamma_correction_effect_enabled: false,
             stem_darkening_effect_enabled: false,
@@ -246,33 +243,6 @@ impl DemoUIPresenter {
         );
         position += vec2i(button_size.x() + PADDING, 0);
 
-        // Draw mode switch.
-        let new_mode = debug_ui_presenter.ui_presenter.draw_text_switch(
-            device,
-            allocator,
-            position,
-            &["2D", "3D", "VR"],
-            model.mode as u8,
-        );
-        if new_mode != model.mode as u8 {
-            model.mode = match new_mode {
-                0 => Mode::TwoD,
-                1 => Mode::ThreeD,
-                _ => Mode::VR,
-            };
-            *action = UIAction::ModelChanged;
-        }
-
-        let mode_switch_width = debug_ui_presenter.ui_presenter.measure_segmented_control(3);
-        let mode_switch_size = vec2i(mode_switch_width, BUTTON_HEIGHT);
-        debug_ui_presenter.ui_presenter.draw_tooltip(
-            device,
-            allocator,
-            "2D/3D/VR Mode",
-            RectI::new(position, mode_switch_size),
-        );
-        position += vec2i(mode_switch_width + PADDING, 0);
-
         // Draw background switch.
         if debug_ui_presenter.ui_presenter.draw_button(
             device,
@@ -305,10 +275,7 @@ impl DemoUIPresenter {
         // Draw effects panel, if necessary.
         self.draw_effects_panel(device, allocator, debug_ui_presenter, model, action);
 
-        // Draw rotate and zoom buttons, if applicable.
-        if model.mode != Mode::TwoD {
-            return;
-        }
+        // Draw rotate and zoom buttons.
 
         if debug_ui_presenter.ui_presenter.draw_button(
             device,

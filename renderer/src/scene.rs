@@ -16,7 +16,7 @@ use crate::gpu::options::RendererLevel;
 use crate::gpu::renderer::Renderer;
 use crate::gpu_data::RenderCommand;
 use crate::options::{BuildOptions, PreparedBuildOptions};
-use crate::options::{PreparedRenderTransform, RenderCommandListener};
+use crate::options::RenderCommandListener;
 use crate::paint::{MergedPaletteInfo, Paint, PaintId, PaintInfo, PaintTextureManager, Palette};
 use pathfinder_content::effects::BlendMode;
 use pathfinder_content::fill::FillRule;
@@ -227,45 +227,19 @@ impl Scene {
         self.epoch.next();
     }
 
-    #[allow(deprecated)]
     pub(crate) fn apply_render_options(&self,
                                        original_outline: &Outline,
                                        options: &PreparedBuildOptions)
                                        -> Outline {
-        let mut outline;
-        match options.transform {
-            PreparedRenderTransform::Perspective {
-                ref perspective,
-                ref clip_polygon,
-                ..
-            } => {
-                if original_outline.is_outside_polygon(clip_polygon) {
-                    outline = Outline::new();
-                } else {
-                    outline = (*original_outline).clone();
-                    outline.close_all_contours();
-                    outline.clip_against_polygon(clip_polygon);
-                    outline.apply_perspective(perspective);
-
-                    // TODO(pcwalton): Support subpixel AA in 3D.
-                }
+        // TODO(pcwalton): Short circuit.
+        let mut outline = (*original_outline).clone();
+        outline.close_all_contours();
+        if !options.transform.is_identity() || options.subpixel_aa_enabled {
+            let mut transform = options.transform;
+            if options.subpixel_aa_enabled {
+                transform *= Transform2F::from_scale(vec2f(3.0, 1.0))
             }
-            _ => {
-                // TODO(pcwalton): Short circuit.
-                outline = (*original_outline).clone();
-                outline.close_all_contours();
-                if options.transform.is_2d() || options.subpixel_aa_enabled {
-                    let mut transform = match options.transform {
-                        PreparedRenderTransform::Transform2D(transform) => transform,
-                        PreparedRenderTransform::None => Transform2F::default(),
-                        PreparedRenderTransform::Perspective { .. } => unreachable!(),
-                    };
-                    if options.subpixel_aa_enabled {
-                        transform *= Transform2F::from_scale(vec2f(3.0, 1.0))
-                    }
-                    outline.transform(&transform);
-                }
-            }
+            outline.transform(&transform);
         }
 
         if !options.dilation.is_zero() {

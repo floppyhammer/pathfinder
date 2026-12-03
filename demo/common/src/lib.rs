@@ -13,14 +13,10 @@
 #[macro_use]
 extern crate log;
 
-// Mode is used in Options, so has to be public
-pub use crate::camera::Mode;
-
 use crate::camera::Camera;
 use crate::concurrent::DemoExecutor;
-use crate::device::{GroundProgram, GroundVertexArray};
 use crate::ui::{DemoUIModel, DemoUIPresenter, ScreenshotInfo, ScreenshotType, UIAction};
-use crate::window::{DataPath, Event, Keycode, Window, WindowSize};
+use crate::window::{DataPath, Event, Keycode, View, Window, WindowSize};
 use clap::{App, Arg};
 use pathfinder_content::effects::PatternFilter;
 use pathfinder_content::effects::DEFRINGING_KERNEL_CORE_GRAPHICS;
@@ -31,9 +27,7 @@ use pathfinder_content::render_target::RenderTargetId;
 use pathfinder_export::{Export, FileFormat};
 use pathfinder_geometry::rect::{RectF, RectI};
 use pathfinder_geometry::transform2d::Transform2F;
-use pathfinder_geometry::transform3d::Transform4F;
-use pathfinder_geometry::vector::{vec2f, vec2i, Vector2F, Vector2I, Vector4F};
-use pathfinder_gpu::Texture;
+use pathfinder_geometry::vector::{vec2f, vec2i, Vector2F, Vector2I};
 use pathfinder_renderer::concurrent::scene_proxy::SceneProxy;
 use pathfinder_renderer::gpu::options::RendererOptions;
 use pathfinder_renderer::gpu::options::{DestFramebuffer, RendererLevel};
@@ -54,16 +48,10 @@ use usvg::{Options as UsvgOptions, Tree as SvgTree};
 
 static DEFAULT_SVG_VIRTUAL_PATH: &'static str = "svg/Ghostscript_Tiger.svg";
 
-const MOUSELOOK_ROTATION_SPEED: f32 = 0.007;
-const CAMERA_VELOCITY: f32 = 0.02;
-
 // How much the scene is scaled when a scale gesture is performed.
 const CAMERA_SCALE_SPEED_2D: f32 = 6.0;
 // How much the scene is scaled when a zoom button is clicked.
 const CAMERA_ZOOM_AMOUNT_2D: f32 = 0.1;
-
-// Half of the eye separation distance.
-const DEFAULT_EYE_OFFSET: f32 = 0.025;
 
 const APPROX_FONT_SIZE: f32 = 16.0;
 
@@ -95,7 +83,6 @@ pub struct DemoApp<W> where W: Window {
     camera: Camera,
     frame_counter: u32,
     pending_screenshot_info: Option<ScreenshotInfo>,
-    mouselook_enabled: bool,
     pub dirty: bool,
     expire_message_event_id: u32,
     message_epoch: u32,
@@ -108,11 +95,6 @@ pub struct DemoApp<W> where W: Window {
 
     scene_proxy: SceneProxy,
     renderer: Renderer,
-
-    scene_framebuffer: Option<Texture>,
-
-    ground_program: GroundProgram,
-    ground_vertex_array: GroundVertexArray,
 }
 
 impl<W> DemoApp<W> where W: Window {
@@ -131,7 +113,7 @@ impl<W> DemoApp<W> where W: Window {
             Some(level) => level,
             None => RendererLevel::default_for_device(&device),
         };
-        let viewport = window.viewport(options.mode.view(0));
+        let viewport = window.viewport(View::Mono);
         let dest_framebuffer = DestFramebuffer::Default {
             viewport,
             window_size: window_size.device_size(),
@@ -144,7 +126,7 @@ impl<W> DemoApp<W> where W: Window {
 
         let filter = build_filter(&ui_model);
 
-        let viewport = window.viewport(options.mode.view(0));
+        let viewport = window.viewport(View::Mono);
         let mut content = load_scene(resources, &options.input_path);
 
         let (mut scene, message) = content.render(viewport.size(), filter);
@@ -153,15 +135,9 @@ impl<W> DemoApp<W> where W: Window {
 
         let scene_metadata = SceneMetadata::new_clipping_view_box(&mut scene,
                                                                   viewport.size());
-        let camera = Camera::new(options.mode, scene_metadata.view_box, viewport.size());
+        let camera = Camera::new(scene_metadata.view_box, viewport.size());
 
         let scene_proxy = SceneProxy::from_scene(scene, level, executor);
-
-        let ground_program = GroundProgram::new(renderer.device(), resources);
-        let ground_vertex_array = GroundVertexArray::new(renderer.device(),
-                                                         &ground_program,
-                                                         &renderer.quad_vertex_positions_buffer(),
-                                                         &renderer.quad_vertex_indices_buffer());
 
         let mut message_epoch = 0;
         emit_message::<W>(
@@ -187,7 +163,6 @@ impl<W> DemoApp<W> where W: Window {
             camera,
             frame_counter: 0,
             pending_screenshot_info: None,
-            mouselook_enabled: false,
             dirty: true,
             expire_message_event_id,
             message_epoch,
@@ -200,11 +175,6 @@ impl<W> DemoApp<W> where W: Window {
 
             scene_proxy,
             renderer,
-
-            scene_framebuffer: None,
-
-            ground_program,
-            ground_vertex_array,
         }
     }
 
@@ -234,23 +204,7 @@ impl<W> DemoApp<W> where W: Window {
     }
 
     fn build_scene(&mut self) {
-        self.render_transform = match self.camera {
-            Camera::ThreeD {
-                ref scene_transform,
-                ref mut modelview_transform,
-                ref mut velocity,
-                ..
-            } => {
-                if modelview_transform.offset(*velocity) {
-                    self.dirty = true;
-                }
-                let perspective = scene_transform.perspective *
-                    scene_transform.modelview_to_eye *
-                    modelview_transform.to_transform();
-                Some(RenderTransform::Perspective(perspective))
-            }
-            Camera::TwoD(transform) => Some(RenderTransform::Transform2D(transform)),
-        };
+        self.render_transform = Some(RenderTransform::Transform2D(self.camera.transform));
 
         let build_options = BuildOptions {
             transform: self.render_transform.clone().unwrap(),
@@ -282,7 +236,7 @@ impl<W> DemoApp<W> where W: Window {
                 }
                 Event::WindowResized(new_size) => {
                     self.window_size = new_size;
-                    let viewport = self.window.viewport(self.ui_model.mode.view(0));
+                    let viewport = self.window.viewport(View::Mono);
                     self.scene_proxy.set_view_box(RectF::new(Vector2F::zero(),
                                                              viewport.size().to_f32()));
                     self.renderer.options_mut().dest =
@@ -299,14 +253,6 @@ impl<W> DemoApp<W> where W: Window {
                 }
                 Event::MouseMoved(new_position) => {
                     self.process_mouse_position(new_position);
-                    if self.mouselook_enabled {
-                        if let Camera::ThreeD { ref mut modelview_transform, .. } = self.camera {
-                            let rotation = new_position.to_f32() * MOUSELOOK_ROTATION_SPEED;
-                            modelview_transform.yaw += rotation.x();
-                            modelview_transform.pitch += rotation.y();
-                            self.dirty = true;
-                        }
-                    }
                 }
                 Event::MouseDragged(new_position) => {
                     let mouse_position = self.process_mouse_position(new_position);
@@ -314,113 +260,13 @@ impl<W> DemoApp<W> where W: Window {
                     self.dirty = true;
                 }
                 Event::Zoom(d_dist, position) => {
-                    if let Camera::TwoD(ref mut transform) = self.camera {
-                        let scale_factor = self.window_size.scale_factor;
-                        let position = position.to_f32() * scale_factor;
-                        let scale_delta = 1.0 + d_dist * CAMERA_SCALE_SPEED_2D;
-                        *transform = transform.translate(-position)
-                                              .scale(scale_delta)
-                                              .translate(position);
-                    }
-                }
-                Event::Look { pitch, yaw } => {
-                    if let Camera::ThreeD { ref mut modelview_transform, .. } = self.camera {
-                        modelview_transform.pitch += pitch;
-                        modelview_transform.yaw += yaw;
-                    }
-                }
-                Event::SetEyeTransforms(new_eye_transforms) => {
-                    if let Camera::ThreeD {
-                        ref mut scene_transform,
-                        ref mut eye_transforms,
-                        ..
-                    } = self.camera
-                    {
-                        *eye_transforms = new_eye_transforms;
-                        // Calculate the new scene transform by lerp'ing the eye transforms.
-                        *scene_transform = eye_transforms[0];
-                        for (index, eye_transform) in eye_transforms.iter().enumerate().skip(1) {
-                            let weight = 1.0 / (index + 1) as f32;
-                            scene_transform.perspective.transform =
-                                scene_transform.perspective
-                                               .transform
-                                               .lerp(weight, &eye_transform.perspective.transform);
-                            scene_transform.modelview_to_eye =
-                                scene_transform.modelview_to_eye
-                                               .lerp(weight, &eye_transform.modelview_to_eye);
-                         }
-                        // TODO: calculate the eye offset from the eye transforms?
-                        let z_offset = -DEFAULT_EYE_OFFSET *
-                            scene_transform.perspective.transform.c0.x();
-                        let z_offset = Vector4F::new(0.0, 0.0, z_offset, 1.0);
-                        scene_transform.modelview_to_eye =
-                            Transform4F::from_translation(z_offset) *
-                            scene_transform.modelview_to_eye;
-                    }
-                }
-                Event::KeyDown(Keycode::Alphanumeric(b'w')) => {
-                    if let Camera::ThreeD {
-                        ref mut velocity, ..
-                    } = self.camera
-                    {
-                        let scale_factor =
-                            camera::scale_factor_for_view_box(self.scene_metadata.view_box);
-                        velocity.set_z(-CAMERA_VELOCITY / scale_factor);
-                        self.dirty = true;
-                    }
-                }
-                Event::KeyDown(Keycode::Alphanumeric(b's')) => {
-                    if let Camera::ThreeD {
-                        ref mut velocity, ..
-                    } = self.camera
-                    {
-                        let scale_factor =
-                            camera::scale_factor_for_view_box(self.scene_metadata.view_box);
-                        velocity.set_z(CAMERA_VELOCITY / scale_factor);
-                        self.dirty = true;
-                    }
-                }
-                Event::KeyDown(Keycode::Alphanumeric(b'a')) => {
-                    if let Camera::ThreeD {
-                        ref mut velocity, ..
-                    } = self.camera
-                    {
-                        let scale_factor =
-                            camera::scale_factor_for_view_box(self.scene_metadata.view_box);
-                        velocity.set_x(-CAMERA_VELOCITY / scale_factor);
-                        self.dirty = true;
-                    }
-                }
-                Event::KeyDown(Keycode::Alphanumeric(b'd')) => {
-                    if let Camera::ThreeD {
-                        ref mut velocity, ..
-                    } = self.camera
-                    {
-                        let scale_factor =
-                            camera::scale_factor_for_view_box(self.scene_metadata.view_box);
-                        velocity.set_x(CAMERA_VELOCITY / scale_factor);
-                        self.dirty = true;
-                    }
-                }
-                Event::KeyUp(Keycode::Alphanumeric(b'w'))
-                | Event::KeyUp(Keycode::Alphanumeric(b's')) => {
-                    if let Camera::ThreeD {
-                        ref mut velocity, ..
-                    } = self.camera
-                    {
-                        velocity.set_z(0.0);
-                        self.dirty = true;
-                    }
-                }
-                Event::KeyUp(Keycode::Alphanumeric(b'a'))
-                | Event::KeyUp(Keycode::Alphanumeric(b'd')) => {
-                    if let Camera::ThreeD {
-                        ref mut velocity, ..
-                    } = self.camera
-                    {
-                        velocity.set_x(0.0);
-                        self.dirty = true;
-                    }
+                    let scale_factor = self.window_size.scale_factor;
+                    let position = position.to_f32() * scale_factor;
+                    let scale_delta = 1.0 + d_dist * CAMERA_SCALE_SPEED_2D;
+                    self.camera.transform = self.camera.transform
+                        .translate(-position)
+                        .scale(scale_delta)
+                        .translate(position);
                 }
                 Event::KeyDown(Keycode::Tab) => {
                     self.options.ui = match self.options.ui {
@@ -431,19 +277,17 @@ impl<W> DemoApp<W> where W: Window {
                 }
 
                 Event::OpenData(ref data_path) => {
-                    let viewport = self.window.viewport(self.ui_model.mode.view(0));
+                    let viewport = self.window.viewport(View::Mono);
                     let filter = build_filter(&self.ui_model);
                     self.content = load_scene(self.window.resource_loader(), data_path);
 
                     let (mut scene, message) = self.content.render(viewport.size(), filter);
                     self.ui_model.message = message;
 
-                    let viewport_size = self.window.viewport(self.ui_model.mode.view(0)).size();
+                    let viewport_size = viewport.size();
                     self.scene_metadata =
                         SceneMetadata::new_clipping_view_box(&mut scene, viewport_size);
-                    self.camera = Camera::new(self.ui_model.mode,
-                                              self.scene_metadata.view_box,
-                                              viewport_size);
+                    self.camera = Camera::new(self.scene_metadata.view_box, viewport_size);
 
                     self.scene_proxy.replace_scene(scene);
 
@@ -540,28 +384,12 @@ impl<W> DemoApp<W> where W: Window {
 
         self.handle_ui_action(ui_action);
 
-        // Switch camera mode (2D/3D) if requested.
-        //
-        // FIXME(pcwalton): This should really be an MVC setup.
-        if self.camera.mode() != self.ui_model.mode {
-            let viewport_size = self.window.viewport(self.ui_model.mode.view(0)).size();
-            self.camera = Camera::new(self.ui_model.mode,
-                                      self.scene_metadata.view_box,
-                                      viewport_size);
-        }
-
         for ui_event in frame.ui_events {
-            match ui_event {
-                UIEvent::MouseDown(_) if self.camera.is_3d() => {
-                    // If nothing handled the mouse-down event, toggle mouselook.
-                    self.mouselook_enabled = !self.mouselook_enabled;
-                }
-                UIEvent::MouseDragged(position) => {
-                    if let Camera::TwoD(ref mut transform) = self.camera {
-                        *transform = transform.translate(position.relative.to_f32());
-                    }
-                }
-                _ => {}
+            if let UIEvent::MouseDragged(position) = ui_event {
+                self.camera.transform = self
+                    .camera
+                    .transform
+                    .translate(position.relative.to_f32());
             }
         }
     }
@@ -571,7 +399,7 @@ impl<W> DemoApp<W> where W: Window {
             UIAction::None => {}
             UIAction::ModelChanged => self.dirty = true,
             UIAction::EffectsChanged => {
-                let viewport_size = self.window.viewport(self.ui_model.mode.view(0)).size();
+                let viewport_size = self.window.viewport(View::Mono).size();
                 let filter = build_filter(&self.ui_model);
                 let (mut scene, _) = self.content.render(viewport_size, filter);
                 self.scene_metadata =
@@ -584,37 +412,43 @@ impl<W> DemoApp<W> where W: Window {
                 self.dirty = true;
             }
             UIAction::ZoomIn => {
-                if let Camera::TwoD(ref mut transform) = self.camera {
-                    let scale = 1.0 + CAMERA_ZOOM_AMOUNT_2D;
-                    let center = center_of_window(&self.window_size);
-                    *transform = transform.translate(-center).scale(scale).translate(center);
-                    self.dirty = true;
-                }
+                let scale = 1.0 + CAMERA_ZOOM_AMOUNT_2D;
+                let center = center_of_window(&self.window_size);
+                self.camera.transform = self
+                    .camera
+                    .transform
+                    .translate(-center)
+                    .scale(scale)
+                    .translate(center);
+                self.dirty = true;
             }
             UIAction::ZoomOut => {
-                if let Camera::TwoD(ref mut transform) = self.camera {
-                    let scale = 1.0 - CAMERA_ZOOM_AMOUNT_2D;
-                    let center = center_of_window(&self.window_size);
-                    *transform = transform.translate(-center).scale(scale).translate(center);
-                    self.dirty = true;
-                }
+                let scale = 1.0 - CAMERA_ZOOM_AMOUNT_2D;
+                let center = center_of_window(&self.window_size);
+                self.camera.transform = self
+                    .camera
+                    .transform
+                    .translate(-center)
+                    .scale(scale)
+                    .translate(center);
+                self.dirty = true;
             }
             UIAction::ZoomActualSize => {
-                if let Camera::TwoD(ref mut transform) = self.camera {
-                    let viewport_size = self.window.viewport(self.ui_model.mode.view(0)).size();
-                    let origin = viewport_size.to_f32() * 0.5 - self.scene_metadata.view_box.size() * 0.5;
-                    *transform = Transform2F::from_scale(1.0).translate(origin);
-                    self.dirty = true;
-                }
+                let viewport_size = self.window.viewport(View::Mono).size();
+                let origin =
+                    viewport_size.to_f32() * 0.5 - self.scene_metadata.view_box.size() * 0.5;
+                self.camera.transform = Transform2F::from_scale(1.0).translate(origin);
+                self.dirty = true;
             }
             UIAction::Rotate(theta) => {
-                if let Camera::TwoD(ref mut transform) = self.camera {
-                    let old_rotation = transform.rotation();
-                    let center = center_of_window(&self.window_size);
-                    *transform = transform.translate(-center)
-                                          .rotate(*theta - old_rotation)
-                                          .translate(center);
-                }
+                let old_rotation = self.camera.transform.rotation();
+                let center = center_of_window(&self.window_size);
+                self.camera.transform = self
+                    .camera
+                    .transform
+                    .translate(-center)
+                    .rotate(*theta - old_rotation)
+                    .translate(center);
             }
         }
     }
@@ -623,7 +457,6 @@ impl<W> DemoApp<W> where W: Window {
 #[derive(Clone)]
 pub struct Options {
     pub jobs: Option<usize>,
-    pub mode: Mode,
     pub input_path: DataPath,
     pub ui: UIVisibility,
     pub background_color: BackgroundColor,
@@ -636,7 +469,6 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             jobs: None,
-            mode: Mode::TwoD,
             input_path: DataPath::Default,
             ui: UIVisibility::All,
             background_color: BackgroundColor::Light,
@@ -657,20 +489,6 @@ impl Options {
                     .value_name("THREADS")
                     .takes_value(true)
                     .help("Number of threads to use"),
-            )
-            .arg(
-                Arg::with_name("3d")
-                    .short("3")
-                    .long("3d")
-                    .help("Run in 3D")
-                    .conflicts_with("vr"),
-            )
-            .arg(
-                Arg::with_name("vr")
-                    .short("V")
-                    .long("vr")
-                    .help("Run in VR")
-                    .conflicts_with("3d"),
             )
             .arg(
                 Arg::with_name("ui")
@@ -711,12 +529,6 @@ impl Options {
 
         if let Some(jobs) = matches.value_of("jobs") {
             self.jobs = jobs.parse().ok();
-        }
-
-        if matches.is_present("3d") {
-            self.mode = Mode::ThreeD;
-        } else if matches.is_present("vr") {
-            self.mode = Mode::VR;
         }
 
         if let Some(ui) = matches.value_of("ui") {

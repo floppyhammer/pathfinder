@@ -71,9 +71,6 @@ impl<'a, 'b, 'c, 'd> Tiler<'a, 'b, 'c, 'd> {
                 self.generate_fills();
                 self.prepare_tiles();
             }
-            BuiltPathData::TransformCPUBinGPU(ref mut data) => {
-                data.outline = (*self.outline).clone();
-            }
             BuiltPathData::GPU => {
                 panic!("Shouldn't have generated a tiler at all if we're transforming on GPU!")
             }
@@ -96,7 +93,7 @@ impl<'a, 'b, 'c, 'd> Tiler<'a, 'b, 'c, 'd> {
             BuiltPathData::CPU(ref mut tiled_data) => {
                 (&mut tiled_data.backdrops, &mut tiled_data.tiles, &mut tiled_data.clip_tiles)
             }
-            BuiltPathData::TransformCPUBinGPU(_) | BuiltPathData::GPU => {
+            BuiltPathData::GPU => {
                 panic!("We shouldn't be preparing tiles on CPU!")
             }
         };

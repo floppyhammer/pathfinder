@@ -18,7 +18,7 @@ use crate::gpu_data::{DrawTileBatch, DrawTileBatchD3D9, DrawTileBatchD3D11, Fill
 use crate::gpu_data::{PathBatchIndex, PathSource, PrepareTilesInfoD3D11, PropagateMetadataD3D11};
 use crate::gpu_data::{RenderCommand, SegmentIndicesD3D11, SegmentsD3D11, TileBatchDataD3D11};
 use crate::gpu_data::{TileBatchId, TileBatchTexture, TileObjectPrimitive, TilePathInfoD3D11};
-use crate::options::{PrepareMode, PreparedBuildOptions, PreparedRenderTransform};
+use crate::options::{PrepareMode, PreparedBuildOptions};
 use crate::paint::{PaintId, PaintInfo, PaintMetadata};
 use crate::scene::{ClipPathId, DisplayItem, DrawPath, DrawPathId, LastSceneInfo, PathId};
 use crate::scene::{Scene, SceneSink};
@@ -108,7 +108,6 @@ pub(crate) struct BuiltPath {
 #[derive(Clone, Debug)]
 pub(crate) enum BuiltPathData {
     CPU(BuiltPathBinCPUData),
-    TransformCPUBinGPU(BuiltPathTransformCPUBinGPUData),
     GPU,
 }
 
@@ -119,12 +118,6 @@ pub(crate) struct BuiltPathBinCPUData {
     pub backdrops: Vec<i32>,
     pub tiles: DenseTileMap<TileObjectPrimitive>,
     pub clip_tiles: Option<DenseTileMap<Clip>>,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct BuiltPathTransformCPUBinGPUData {
-    /// The transformed outline.
-    pub outline: Outline,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -165,10 +158,7 @@ impl<'a, 'b, 'c, 'd> SceneBuilder<'a, 'b, 'c, 'd> {
 
         let prepare_mode = self.built_options.to_prepare_mode(self.sink.renderer_level);
 
-        let render_transform = match self.built_options.transform {
-            PreparedRenderTransform::Transform2D(transform) => transform.inverse(),
-            _ => Transform2F::default()
-        };
+        let render_transform = self.built_options.transform.inverse();
 
         // Build paint data.
         let PaintInfo {
@@ -180,7 +170,7 @@ impl<'a, 'b, 'c, 'd> SceneBuilder<'a, 'b, 'c, 'd> {
         }
 
         let built_paths = match prepare_mode {
-            PrepareMode::CPU | PrepareMode::TransformCPUBinGPU => {
+            PrepareMode::CPU => {
                 Some(self.build_paths_on_cpu(executor, &paint_metadata, &prepare_mode))
             }
             PrepareMode::GPU { .. } => None,
@@ -465,11 +455,6 @@ impl BuiltPath {
                     },
                 })
             }
-            PrepareMode::TransformCPUBinGPU => {
-                BuiltPathData::TransformCPUBinGPU(BuiltPathTransformCPUBinGPUData {
-                    outline: Outline::new(),
-                })
-            }
             PrepareMode::GPU { .. } => BuiltPathData::GPU,
         };
 
@@ -560,7 +545,7 @@ impl ObjectBuilder {
 
         let tiles = match self.built_path.data {
             BuiltPathData::CPU(ref mut cpu_data) => &mut cpu_data.tiles,
-            BuiltPathData::GPU | BuiltPathData::TransformCPUBinGPU(_) => {
+            BuiltPathData::GPU => {
                 panic!("Can't allocate alpha tile index on CPU if not doing building on CPU!")
             }
         };
@@ -597,7 +582,7 @@ impl ObjectBuilder {
             BuiltPathData::CPU(ref mut tiled_data) => {
                 (&mut tiled_data.tiles, &mut tiled_data.backdrops)
             }
-            BuiltPathData::TransformCPUBinGPU(_) | BuiltPathData::GPU => unreachable!(),
+            BuiltPathData::GPU => unreachable!(),
         };
 
         let tile_offset = tile_coords - tiles.rect.origin();
@@ -627,15 +612,6 @@ impl TileBatchDataD3D11 {
             path_source,
             prepare_info: match *mode {
                 PrepareMode::CPU => unimplemented!(),
-                PrepareMode::TransformCPUBinGPU => {
-                    PrepareTilesInfoD3D11 {
-                        backdrops: vec![],
-                        propagate_metadata: vec![],
-                        dice_metadata: vec![],
-                        tile_path_info: vec![],
-                        transform: Transform2F::default(),
-                    }
-                }
                 PrepareMode::GPU { ref transform } => {
                     PrepareTilesInfoD3D11 {
                         backdrops: vec![],
@@ -686,7 +662,7 @@ impl TileBatchDataD3D11 {
                     });
                 }
             }
-            BuiltPathData::TransformCPUBinGPU(_) | BuiltPathData::GPU => {
+            BuiltPathData::GPU => {
                 init_backdrops(&mut self.prepare_info.backdrops,
                                batch_path_index,
                                path.tile_bounds);
@@ -1005,9 +981,7 @@ impl TileBatchBuilder {
 
                     let cpu_data = match built_paths.draw[draw_path_id.0 as usize].path.data {
                         BuiltPathData::CPU(ref cpu_data) => cpu_data,
-                        BuiltPathData::GPU | BuiltPathData::TransformCPUBinGPU(_) => {
-                            unreachable!()
-                        }
+                        BuiltPathData::GPU => unreachable!(),
                     };
 
                     for tile in &cpu_data.tiles.data {
@@ -1064,7 +1038,7 @@ impl TileBatchBuilder {
                                          -> Option<BuiltDrawPath> {
         let transform = match *prepare_mode {
             PrepareMode::GPU { transform } => transform,
-            PrepareMode::CPU | PrepareMode::TransformCPUBinGPU => {
+            PrepareMode::CPU => {
                 panic!("`prepare_draw_path_for_gpu_binning()` requires a GPU prepare mode!")
             }
         };
@@ -1188,7 +1162,7 @@ fn prepare_clip_path_for_gpu_binning(scene: &Scene,
                                      -> PreparedClipPath {
     let transform = match *prepare_mode {
         PrepareMode::GPU { transform } => transform,
-        PrepareMode::CPU | PrepareMode::TransformCPUBinGPU => {
+        PrepareMode::CPU => {
             panic!("`prepare_clip_path_for_gpu_binning()` requires a GPU prepare mode!")
         }
     };
