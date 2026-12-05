@@ -117,6 +117,14 @@ impl Device {
         }
     }
 
+    /// Returns true if the device supports `StorageTextureAccess::ReadWrite` on `Rgba8Unorm`,
+    /// which is required by the D3D11 compute shaders (`d3d11/fill` and `d3d11/tile`).
+    pub fn supports_read_write_storage_textures(&self) -> bool {
+        self.device
+            .features()
+            .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+    }
+
     pub fn get_sampler(&self, flags: TextureSamplingFlags) -> wgpu::Sampler {
         let mut samplers = self.samplers.lock().unwrap();
         if let Some(sampler) = samplers.get(&flags) {
@@ -615,9 +623,10 @@ impl Device {
         resources: &dyn ResourceLoader,
         name: &str,
         extra: Option<&str>,
+        target_format: wgpu::TextureFormat,
     ) -> wgpu::RenderPipeline {
         if name.contains("blit") {
-            return self.create_blit_pipeline(resources, wgpu::TextureFormat::Rgba8Unorm);
+            return self.create_blit_pipeline(resources, target_format);
         }
 
         let path = format!("shaders/{}.wgsl", name);
@@ -672,7 +681,7 @@ impl Device {
                         module: &module,
                         entry_point: Some("fs_main"),
                         targets: &[Some(wgpu::ColorTargetState {
-                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            format: target_format,
                             blend: None,
                             write_mask: wgpu::ColorWrites::ALL,
                         })],
@@ -729,7 +738,7 @@ impl Device {
                         module: &module,
                         entry_point: Some("fs_main"),
                         targets: &[Some(wgpu::ColorTargetState {
-                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            format: target_format,
                             blend: None,
                             write_mask: wgpu::ColorWrites::ALL,
                         })],
@@ -809,7 +818,7 @@ impl Device {
                         module: &module,
                         entry_point: Some("fs_main"),
                         targets: &[Some(wgpu::ColorTargetState {
-                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            format: target_format,
                             blend: None,
                             write_mask: wgpu::ColorWrites::ALL,
                         })],
@@ -868,7 +877,7 @@ impl Device {
                         module: &module,
                         entry_point: Some("fs_main"),
                         targets: &[Some(wgpu::ColorTargetState {
-                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            format: target_format,
                             blend: None,
                             write_mask: wgpu::ColorWrites::ALL,
                         })],
@@ -1129,7 +1138,7 @@ impl Device {
                         module: &module,
                         entry_point: Some("fs_main"),
                         targets: &[Some(wgpu::ColorTargetState {
-                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            format: target_format,
                             blend: Some(wgpu::BlendState {
                                 color: wgpu::BlendComponent {
                                     src_factor: wgpu::BlendFactor::One,
@@ -1435,7 +1444,7 @@ impl Device {
                         module: &module,
                         entry_point: Some("fs_main"),
                         targets: &[Some(wgpu::ColorTargetState {
-                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            format: target_format,
                             blend: None,
                             write_mask: wgpu::ColorWrites::ALL,
                         })],
@@ -1513,7 +1522,7 @@ impl Device {
                         module: &module,
                         entry_point: Some("fs_main"),
                         targets: &[Some(wgpu::ColorTargetState {
-                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            format: target_format,
                             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                             write_mask: wgpu::ColorWrites::ALL,
                         })],
@@ -1602,7 +1611,7 @@ impl Device {
                         module: &module,
                         entry_point: Some("fs_main"),
                         targets: &[Some(wgpu::ColorTargetState {
-                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            format: target_format,
                             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                             write_mask: wgpu::ColorWrites::ALL,
                         })],

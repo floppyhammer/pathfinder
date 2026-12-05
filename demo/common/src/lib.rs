@@ -445,7 +445,9 @@ impl<W> DemoApp<W> where W: Window {
                     RendererLevel::D3D9
                 };
                 self.renderer.set_level(new_level);
-                self.scene_proxy.set_renderer_level(new_level);
+                let actual_level = self.renderer.level();
+                self.scene_proxy.set_renderer_level(actual_level);
+                self.ui_model.gpu_rendering_enabled = actual_level == RendererLevel::D3D11;
                 self.dirty = true;
             }
             UIAction::TakeScreenshot(ref info) => {

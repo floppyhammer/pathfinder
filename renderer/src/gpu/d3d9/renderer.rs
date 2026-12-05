@@ -48,18 +48,31 @@ pub(crate) struct RendererD3D9 {
 
 impl RendererD3D9 {
     pub(crate) fn new(core: &mut RendererCore, resources: &dyn ResourceLoader) -> RendererD3D9 {
-        let fill_pipeline = core
-            .device
-            .create_render_pipeline(resources, "d3d9/fill", None);
-        let tile_pipeline = core
-            .device
-            .create_render_pipeline(resources, "d3d9/tile", None);
-        let tile_clip_combine_pipeline =
+        let dest_format = match core.options.dest {
+            crate::gpu::options::DestFramebuffer::Other(ref texture) => texture.format,
+            crate::gpu::options::DestFramebuffer::Default { .. } => wgpu::TextureFormat::Rgba8Unorm,
+        };
+        let fill_pipeline = core.device.create_render_pipeline(
+            resources,
+            "d3d9/fill",
+            None,
+            wgpu::TextureFormat::Rgba16Float,
+        );
+        let tile_pipeline =
             core.device
-                .create_render_pipeline(resources, "d3d9/tile_clip_combine", None);
-        let tile_clip_copy_pipeline =
-            core.device
-                .create_render_pipeline(resources, "d3d9/tile_clip_copy", None);
+                .create_render_pipeline(resources, "d3d9/tile", None, dest_format);
+        let tile_clip_combine_pipeline = core.device.create_render_pipeline(
+            resources,
+            "d3d9/tile_clip_combine",
+            None,
+            wgpu::TextureFormat::Rgba16Float,
+        );
+        let tile_clip_copy_pipeline = core.device.create_render_pipeline(
+            resources,
+            "d3d9/tile_clip_copy",
+            None,
+            wgpu::TextureFormat::Rgba16Float,
+        );
 
         let window_size = core.options.dest.window_size(&core.device);
         let dest_blend_texture_id = core.allocator.allocate_texture(

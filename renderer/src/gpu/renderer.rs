@@ -96,7 +96,7 @@ pub struct Renderer {
     reprojection_pipeline: wgpu::RenderPipeline,
 
     #[cfg(feature = "d3d11")]
-    d3d11_renderer: RendererD3D11,
+    d3d11_renderer: Option<RendererD3D11>,
 
     #[cfg(feature = "d3d9")]
     d3d9_renderer: RendererD3D9,
@@ -320,9 +320,15 @@ impl Renderer {
     pub fn new(
         device: Device,
         resources: &dyn ResourceLoader,
-        level: RendererLevel,
+        mut level: RendererLevel,
         options: RendererOptions,
     ) -> Renderer {
+        if level == RendererLevel::D3D11 && !device.supports_read_write_storage_textures() {
+            warn!(
+                "Device lacks TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES; falling back from D3D11 to D3D9"
+            );
+            level = RendererLevel::D3D9;
+        }
         let mut allocator = GpuMemoryAllocator::new();
 
         let quad_vertex_positions_buffer_id = allocator.allocate_buffer::<u16>(
@@ -426,13 +432,22 @@ impl Renderer {
             current_render_target_texture_id: None,
         };
 
-        let blit_pipeline = device.create_render_pipeline(resources, "blit", None);
-        let clear_pipeline = device.create_render_pipeline(resources, "clear", None);
-        let stencil_pipeline = device.create_render_pipeline(resources, "stencil", None);
-        let reprojection_pipeline = device.create_render_pipeline(resources, "reproject", None);
+        let dest_format = match core.options.dest {
+            DestFramebuffer::Other(ref texture) => texture.format,
+            DestFramebuffer::Default { .. } => wgpu::TextureFormat::Rgba8Unorm,
+        };
+        let blit_pipeline = device.create_render_pipeline(resources, "blit", None, dest_format);
+        let clear_pipeline = device.create_render_pipeline(resources, "clear", None, dest_format);
+        let stencil_pipeline = device.create_render_pipeline(resources, "stencil", None, dest_format);
+        let reprojection_pipeline =
+            device.create_render_pipeline(resources, "reproject", None, dest_format);
 
         #[cfg(feature = "d3d11")]
-        let d3d11_renderer = RendererD3D11::new(&core, resources);
+        let d3d11_renderer = if device.supports_read_write_storage_textures() {
+            Some(RendererD3D11::new(&core, resources))
+        } else {
+            None
+        };
 
         let mut core_mut = core;
         #[cfg(feature = "d3d9")]
@@ -695,18 +710,21 @@ impl Renderer {
                 draw_segments,
                 clip_segments,
             } => {
-                self.d3d11_renderer
-                    .upload_scene(&mut self.core, draw_segments, clip_segments);
+                if let Some(ref mut d3d11_renderer) = self.d3d11_renderer {
+                    d3d11_renderer.upload_scene(&mut self.core, draw_segments, clip_segments);
+                }
             }
             #[cfg(feature = "d3d11")]
             RenderCommand::DrawTilesD3D11(batch) => {
-                self.d3d11_renderer
-                    .prepare_and_draw_tiles(&mut self.core, batch);
+                if let Some(ref mut d3d11_renderer) = self.d3d11_renderer {
+                    d3d11_renderer.prepare_and_draw_tiles(&mut self.core, batch);
+                }
             }
             #[cfg(feature = "d3d11")]
             RenderCommand::PrepareClipTilesD3D11(batch_data) => {
-                self.d3d11_renderer
-                    .prepare_tiles(&mut self.core, batch_data);
+                if let Some(ref mut d3d11_renderer) = self.d3d11_renderer {
+                    d3d11_renderer.prepare_tiles(&mut self.core, batch_data);
+                }
             }
             #[cfg(feature = "d3d9")]
             RenderCommand::AddFillsD3D9(fills) => {
@@ -973,7 +991,9 @@ impl Renderer {
         self.core.stats.gpu_bytes_committed = self.core.allocator.bytes_committed();
 
         #[cfg(feature = "d3d11")]
-        self.d3d11_renderer.end_frame(&mut self.core);
+        if let Some(ref mut d3d11_renderer) = self.d3d11_renderer {
+            d3d11_renderer.end_frame(&mut self.core);
+        }
 
         if let Some(timer) = self.core.current_timer.take() {
             self.pending_timers.push_back(timer);
@@ -1076,6 +1096,15 @@ impl Renderer {
     /// Switches the renderer API level (`D3D9` / `D3D11`) at runtime.
     pub fn set_level(&mut self, level: RendererLevel) {
         if self.core.level == level {
+            return;
+        }
+        #[cfg(feature = "d3d11")]
+        if level == RendererLevel::D3D11 && self.d3d11_renderer.is_none() {
+            warn!("Cannot switch to D3D11: device lacks read-write storage texture support");
+            return;
+        }
+        #[cfg(not(feature = "d3d11"))]
+        if level == RendererLevel::D3D11 {
             return;
         }
         // D3D9 (Rgba16Float) and D3D11 (Rgba8Unorm) use different mask texture formats,

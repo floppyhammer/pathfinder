@@ -120,11 +120,32 @@ impl UIPresenter {
         resources: &dyn ResourceLoader,
         framebuffer_size: Vector2I,
     ) -> UIPresenter {
-        let texture_pipeline = device.create_render_pipeline(resources, "debug/texture", None);
+        Self::new_with_format(
+            device,
+            resources,
+            framebuffer_size,
+            wgpu::TextureFormat::Rgba8Unorm,
+        )
+    }
+
+    pub fn new_with_format(
+        device: &Device,
+        resources: &dyn ResourceLoader,
+        framebuffer_size: Vector2I,
+        target_format: wgpu::TextureFormat,
+    ) -> UIPresenter {
+        let texture_pipeline =
+            device.create_render_pipeline(resources, "debug/texture", None, target_format);
         let font = DebugFont::load(resources);
 
-        let solid_filled_pipeline = device.create_render_pipeline(resources, "debug/solid", None);
-        let solid_outline_pipeline = device.create_render_pipeline(resources, "debug/solid", Some("outline"));
+        let solid_filled_pipeline =
+            device.create_render_pipeline(resources, "debug/solid", None, target_format);
+        let solid_outline_pipeline = device.create_render_pipeline(
+            resources,
+            "debug/solid",
+            Some("outline"),
+            target_format,
+        );
 
         // create_texture_from_png was likely a method on Device or an extension.
         // We'll assume for now it's still available or we'll need to adapt.

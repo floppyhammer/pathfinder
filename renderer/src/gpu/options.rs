@@ -52,8 +52,15 @@ impl Default for RendererOptions {
 
 impl RendererLevel {
     /// Returns a suitable renderer level for the given device.
-    pub fn default_for_device(_device: &Device) -> RendererLevel {
-        RendererLevel::D3D11
+    ///
+    /// Falls back to `D3D9` if the device lacks `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`
+    /// required for `StorageTextureAccess::ReadWrite` in `d3d11/fill` and `d3d11/tile`.
+    pub fn default_for_device(device: &Device) -> RendererLevel {
+        if device.supports_read_write_storage_textures() {
+            RendererLevel::D3D11
+        } else {
+            RendererLevel::D3D9
+        }
     }
 }
 

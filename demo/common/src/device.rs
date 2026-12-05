@@ -23,7 +23,12 @@ pub struct GroundProgram {
 
 impl GroundProgram {
     pub fn new(device: &Device, resources: &dyn ResourceLoader) -> GroundProgram {
-        let pipeline = device.create_render_pipeline(resources, "demo_ground", None);
+        let pipeline = device.create_render_pipeline(
+            resources,
+            "demo_ground",
+            None,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
         GroundProgram {
             pipeline,
             transform_uniform: 0,
