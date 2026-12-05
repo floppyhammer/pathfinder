@@ -2,9 +2,9 @@ package graphics.pathfinder.pathfinderdemo;
 
 import android.content.Context;
 import android.util.AttributeSet;
-import com.google.vr.sdk.base.GvrView;
+import android.view.SurfaceView;
 
-public class PathfinderDemoSurfaceView extends GvrView {
+public class PathfinderDemoSurfaceView extends SurfaceView {
     public PathfinderDemoSurfaceView(Context context) {
         super(context);
     }

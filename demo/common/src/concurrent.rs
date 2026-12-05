@@ -26,7 +26,7 @@ impl DemoExecutor {
             if let Some(thread_count) = thread_count {
                 thread_pool_builder = thread_pool_builder.num_threads(thread_count);
             }
-            thread_pool_builder.build_global().unwrap();
+            let _ = thread_pool_builder.build_global();
         }
 
         DemoExecutor { sequential_mode }
