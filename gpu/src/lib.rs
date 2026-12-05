@@ -306,6 +306,20 @@ impl Device {
         }
     }
 
+    pub fn with_encoder<F, R>(&self, f: F) -> R
+    where
+        F: FnOnce(&mut wgpu::CommandEncoder) -> R,
+    {
+        let mut encoder_borrow = self.encoder.borrow_mut();
+        if encoder_borrow.is_none() {
+            *encoder_borrow = Some(
+                self.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None }),
+            );
+        }
+        f(encoder_borrow.as_mut().unwrap())
+    }
+
     pub fn draw_instanced(
         &self,
         target: &RenderTarget,

@@ -571,11 +571,7 @@ impl Renderer {
             ],
         });
 
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Blit encoder"),
-        });
-
-        {
+        self.core.device.with_encoder(|encoder| {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Blit pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -602,9 +598,9 @@ impl Renderer {
             render_pass.set_bind_group(0, &bg0, &[]);
             render_pass.set_bind_group(1, &bg1, &[]);
             render_pass.draw(0..3, 0..1);
-        }
+        });
 
-        queue.submit(std::iter::once(encoder.finish()));
+        self.core.device.end_commands();
         self.core.allocator.free_buffer(globals_buffer_id);
     }
 

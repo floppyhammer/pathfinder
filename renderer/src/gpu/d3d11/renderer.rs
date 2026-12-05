@@ -359,14 +359,7 @@ impl RendererD3D11 {
                 ],
             });
 
-        let mut encoder =
-            core.device
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Bound Encoder"),
-                });
-
-        {
+        core.device.with_encoder(|encoder| {
             let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Bound Pass"),
                 timestamp_writes: None,
@@ -377,9 +370,7 @@ impl RendererD3D11 {
 
             let workgroup_count = (tile_count + BOUND_WORKGROUP_SIZE - 1) / BOUND_WORKGROUP_SIZE;
             compute_pass.dispatch_workgroups(workgroup_count, 1, 1);
-        }
-
-        core.device.queue.submit(Some(encoder.finish()));
+        });
 
         core.stats.drawcall_count += 1;
         core.finish_timing_draw_call(&mut timer_query);
@@ -581,35 +572,31 @@ impl RendererD3D11 {
                 ],
             });
 
-        let mut encoder =
-            core.device
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Dice Encoder"),
+        core.device.with_encoder(|encoder| {
+            {
+                let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Dice Pass"),
+                    timestamp_writes: None,
                 });
 
-        {
-            let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Dice Pass"),
-                timestamp_writes: None,
-            });
+                compute_pass.set_pipeline(&dice_pipeline);
+                compute_pass.set_bind_group(0, &bind_group_0, &[]);
+                compute_pass.set_bind_group(1, &bind_group_1, &[]);
 
-            compute_pass.set_pipeline(&dice_pipeline);
-            compute_pass.set_bind_group(0, &bind_group_0, &[]);
-            compute_pass.set_bind_group(1, &bind_group_1, &[]);
+                let workgroup_count =
+                    (segment_count + DICE_WORKGROUP_SIZE - 1) / DICE_WORKGROUP_SIZE;
+                compute_pass.dispatch_workgroups(workgroup_count, 1, 1);
+            }
 
-            let workgroup_count = (segment_count + DICE_WORKGROUP_SIZE - 1) / DICE_WORKGROUP_SIZE;
-            compute_pass.dispatch_workgroups(workgroup_count, 1, 1);
-        }
-
-        encoder.copy_buffer_to_buffer(
-            &indirect_params_buffer,
-            0,
-            &readback_buffer,
-            0,
-            (FILL_INDIRECT_DRAW_PARAMS_SIZE * size_of::<i32>()) as u64,
-        );
-        core.device.queue.submit(Some(encoder.finish()));
+            encoder.copy_buffer_to_buffer(
+                &indirect_params_buffer,
+                0,
+                &readback_buffer,
+                0,
+                (FILL_INDIRECT_DRAW_PARAMS_SIZE * size_of::<i32>()) as u64,
+            );
+        });
+        core.device.end_commands();
 
         core.finish_timing_draw_call(&mut timer_query);
         core.current_timer
@@ -781,30 +768,25 @@ impl RendererD3D11 {
                 ],
             });
 
-        let mut encoder =
-            core.device
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Bin Encoder"),
+        core.device.with_encoder(|encoder| {
+            {
+                let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Bin Pass"),
+                    timestamp_writes: None,
                 });
 
-        {
-            let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Bin Pass"),
-                timestamp_writes: None,
-            });
+                compute_pass.set_pipeline(&bin_pipeline);
+                compute_pass.set_bind_group(0, &bind_group_0, &[]);
+                compute_pass.set_bind_group(1, &bind_group_1, &[]);
 
-            compute_pass.set_pipeline(&bin_pipeline);
-            compute_pass.set_bind_group(0, &bind_group_0, &[]);
-            compute_pass.set_bind_group(1, &bind_group_1, &[]);
+                let workgroup_count =
+                    (microlines_storage.count + BIN_WORKGROUP_SIZE - 1) / BIN_WORKGROUP_SIZE;
+                compute_pass.dispatch_workgroups(workgroup_count, 1, 1);
+            }
 
-            let workgroup_count =
-                (microlines_storage.count + BIN_WORKGROUP_SIZE - 1) / BIN_WORKGROUP_SIZE;
-            compute_pass.dispatch_workgroups(workgroup_count, 1, 1);
-        }
-
-        encoder.copy_buffer_to_buffer(&z_buffer, 0, &z_readback_buffer, 0, 32);
-        core.device.queue.submit(Some(encoder.finish()));
+            encoder.copy_buffer_to_buffer(&z_buffer, 0, &z_readback_buffer, 0, 32);
+        });
+        core.device.end_commands();
 
         core.finish_timing_draw_call(&mut timer_query);
         core.current_timer
@@ -1006,30 +988,25 @@ impl RendererD3D11 {
                 ],
             });
 
-        let mut encoder =
-            core.device
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Propagate Encoder"),
+        core.device.with_encoder(|encoder| {
+            {
+                let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Propagate Pass"),
+                    timestamp_writes: None,
                 });
 
-        {
-            let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Propagate Pass"),
-                timestamp_writes: None,
-            });
+                compute_pass.set_pipeline(&propagate_pipeline);
+                compute_pass.set_bind_group(0, &bind_group_0, &[]);
+                compute_pass.set_bind_group(1, &bind_group_1, &[]);
 
-            compute_pass.set_pipeline(&propagate_pipeline);
-            compute_pass.set_bind_group(0, &bind_group_0, &[]);
-            compute_pass.set_bind_group(1, &bind_group_1, &[]);
+                let workgroup_count =
+                    (column_count + PROPAGATE_WORKGROUP_SIZE - 1) / PROPAGATE_WORKGROUP_SIZE;
+                compute_pass.dispatch_workgroups(workgroup_count, 1, 1);
+            }
 
-            let workgroup_count =
-                (column_count + PROPAGATE_WORKGROUP_SIZE - 1) / PROPAGATE_WORKGROUP_SIZE;
-            compute_pass.dispatch_workgroups(workgroup_count, 1, 1);
-        }
-
-        encoder.copy_buffer_to_buffer(&z_buffer, 0, &z_readback_buffer, 0, 32);
-        core.device.queue.submit(Some(encoder.finish()));
+            encoder.copy_buffer_to_buffer(&z_buffer, 0, &z_readback_buffer, 0, 32);
+        });
+        core.device.end_commands();
 
         core.finish_timing_draw_call(&mut timer_query);
         core.current_timer
@@ -1193,14 +1170,7 @@ impl RendererD3D11 {
         let workgroup_count_x = std::cmp::min(alpha_tile_count, MAX_X);
         let workgroup_count_y = (alpha_tile_count + MAX_X - 1) / MAX_X;
 
-        let mut encoder =
-            core.device
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Fill Encoder"),
-                });
-
-        {
+        core.device.with_encoder(|encoder| {
             let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Fill Pass"),
                 timestamp_writes: None,
@@ -1211,9 +1181,7 @@ impl RendererD3D11 {
             compute_pass.set_bind_group(1, &bind_group_1, &[]);
 
             compute_pass.dispatch_workgroups(workgroup_count_x, workgroup_count_y, 1);
-        }
-
-        core.device.queue.submit(Some(encoder.finish()));
+        });
 
         core.allocator.free_buffer(alpha_tile_range_buffer_id);
 
@@ -1305,14 +1273,7 @@ impl RendererD3D11 {
                 ],
             });
 
-        let mut encoder =
-            core.device
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Sort Encoder"),
-                });
-
-        {
+        core.device.with_encoder(|encoder| {
             let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Sort Pass"),
                 timestamp_writes: None,
@@ -1325,9 +1286,7 @@ impl RendererD3D11 {
             let workgroup_count =
                 (tile_count as u32 + SORT_WORKGROUP_SIZE - 1) / SORT_WORKGROUP_SIZE;
             compute_pass.dispatch_workgroups(workgroup_count, 1, 1);
-        }
-
-        core.device.queue.submit(Some(encoder.finish()));
+        });
 
         core.allocator.free_buffer(globals_buffer_id);
 
@@ -1499,11 +1458,7 @@ impl RendererD3D11 {
         let compute_dimensions_x = framebuffer_tile_size.x() as u32;
         let compute_dimensions_y = framebuffer_tile_size.y() as u32;
 
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Tile Encoder"),
-        });
-
-        {
+        core.device.with_encoder(|encoder| {
             let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Tile Pass"),
                 timestamp_writes: None,
@@ -1516,9 +1471,7 @@ impl RendererD3D11 {
             compute_pass.set_bind_group(3, &bind_group_3, &[]);
 
             compute_pass.dispatch_workgroups(compute_dimensions_x, compute_dimensions_y, 1);
-        }
-
-        core.device.queue.submit(Some(encoder.finish()));
+        });
 
         core.allocator.free_buffer(globals_buffer_id);
 

@@ -313,14 +313,7 @@ impl RendererD3D9 {
                 ],
             });
 
-        let mut encoder =
-            core.device
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Fill Encoder"),
-                });
-
-        {
+        core.device.with_encoder(|encoder| {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Fill Render Pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -363,9 +356,7 @@ impl RendererD3D9 {
                 1.0,
             );
             render_pass.draw_indexed(0..6, 0, 0..fill_count);
-        }
-
-        core.device.queue.submit(Some(encoder.finish()));
+        });
 
         core.allocator.free_buffer(globals_buffer_id);
 
@@ -466,10 +457,7 @@ impl RendererD3D9 {
                     ],
                 });
 
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Clip Copy Encoder"),
-            });
-            {
+            core.device.with_encoder(|encoder| {
                 let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Clip Copy Pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -497,8 +485,7 @@ impl RendererD3D9 {
                     wgpu::IndexFormat::Uint32,
                 );
                 render_pass.draw_indexed(0..6, 0, 0..clip_buffer_info.clip_count * 2);
-            }
-            core.device.queue.submit(Some(encoder.finish()));
+            });
         }
 
         // 2. Combine tiles
@@ -533,10 +520,7 @@ impl RendererD3D9 {
                     ],
                 });
 
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Clip Combine Encoder"),
-            });
-            {
+            core.device.with_encoder(|encoder| {
                 let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Clip Combine Pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -564,8 +548,7 @@ impl RendererD3D9 {
                     wgpu::IndexFormat::Uint32,
                 );
                 render_pass.draw_indexed(0..6, 0, 0..clip_buffer_info.clip_count);
-            }
-            core.device.queue.submit(Some(encoder.finish()));
+            });
         }
 
         core.allocator.free_buffer(globals_buffer_id);
@@ -768,10 +751,7 @@ impl RendererD3D9 {
             });
 
         // 3. Draw
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Tile Encoder"),
-        });
-        {
+        core.device.with_encoder(|encoder| {
             let clear_color = core.clear_color_for_draw_operation();
             let load_op = if let Some(color) = clear_color {
                 wgpu::LoadOp::Clear(wgpu::Color {
@@ -830,9 +810,7 @@ impl RendererD3D9 {
                 1.0,
             );
             render_pass.draw_indexed(0..6, 0, 0..tile_count);
-        }
-
-        core.device.queue.submit(Some(encoder.finish()));
+        });
 
         core.stats.total_tile_count += tile_count as usize;
         core.stats.drawcall_count += 1;
