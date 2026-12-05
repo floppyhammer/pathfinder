@@ -25,7 +25,9 @@ use pathfinder_gpu::{Device, Texture, TextureDataRef, UniformData, RenderTarget}
 use pathfinder_resources::ResourceLoader;
 use pathfinder_simd::default::F32x4;
 use serde_json;
+use std::cell::{Cell, RefCell};
 use std::mem;
+use std::num::NonZeroU64;
 
 pub const PADDING: i32 = 12;
 
@@ -107,6 +109,9 @@ pub struct UIPresenter {
     
     cached_sampler: wgpu::Sampler,
     cached_transform_buffer: wgpu::Buffer,
+    cached_transform_size: Cell<Vector2I>,
+    solid_bind_groups: RefCell<HashMap<u64, wgpu::BindGroup>>,
+    texture_bind_groups: RefCell<HashMap<(u64, wgpu::TextureView), wgpu::BindGroup>>,
 }
 
 impl UIPresenter {
@@ -149,12 +154,7 @@ impl UIPresenter {
 
         let cached_sampler = device.get_default_sampler();
 
-        let transform = [
-            2.0 / framebuffer_size.x() as f32, 0.0, 0.0, 0.0,
-            0.0, -2.0 / framebuffer_size.y() as f32, 0.0, 0.0,
-            0.0, 0.0, 1.0, 0.0,
-            -1.0, 1.0, 0.0, 1.0,
-        ];
+        let transform = Self::compute_transform(framebuffer_size);
         let cached_transform_buffer = device.create_buffer_with_data(
             &transform,
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -179,6 +179,26 @@ impl UIPresenter {
             
             cached_sampler,
             cached_transform_buffer,
+            cached_transform_size: Cell::new(framebuffer_size),
+            solid_bind_groups: RefCell::new(HashMap::new()),
+            texture_bind_groups: RefCell::new(HashMap::new()),
+        }
+    }
+
+    fn compute_transform(framebuffer_size: Vector2I) -> [f32; 16] {
+        [
+            2.0 / framebuffer_size.x() as f32, 0.0, 0.0, 0.0,
+            0.0, -2.0 / framebuffer_size.y() as f32, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            -1.0, 1.0, 0.0, 1.0,
+        ]
+    }
+
+    fn sync_transform_buffer(&self, device: &Device) {
+        if self.cached_transform_size.get() != self.framebuffer_size {
+            let transform = Self::compute_transform(self.framebuffer_size);
+            device.upload_to_buffer(&self.cached_transform_buffer, 0, &transform);
+            self.cached_transform_size.set(self.framebuffer_size);
         }
     }
 
@@ -253,15 +273,36 @@ impl UIPresenter {
     fn draw_solid_rects_with_vertex_data(
         &self,
         device: &Device,
-        _allocator: &mut GpuMemoryAllocator,
+        allocator: &mut GpuMemoryAllocator,
         vertex_data: &[DebugSolidVertex],
         index_data: &[u32],
         color: ColorU,
         filled: bool,
     ) {
-        // 直接创建独立的物理 Buffer，避免使用 pool 中的旧 Buffer 导致异步冲突
-        let vertex_buffer = device.create_buffer_with_data(vertex_data, wgpu::BufferUsages::VERTEX);
-        let index_buffer = device.create_buffer_with_data(index_data, wgpu::BufferUsages::INDEX);
+        if vertex_data.is_empty() || index_data.is_empty() {
+            return;
+        }
+        let render_target = match self.render_target {
+            Some(ref render_target) => render_target,
+            None => return,
+        };
+
+        self.sync_transform_buffer(device);
+
+        let vertex_buffer_id = allocator.allocate_buffer::<DebugSolidVertex>(
+            device,
+            vertex_data.len() as u64,
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            BufferTag("UI Solid Vertex"),
+        );
+        let index_buffer_id = allocator.allocate_buffer::<u32>(
+            device,
+            index_data.len() as u64,
+            wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            BufferTag("UI Solid Index"),
+        );
+        device.upload_to_buffer(allocator.get_buffer(vertex_buffer_id), 0, vertex_data);
+        device.upload_to_buffer(allocator.get_buffer(index_buffer_id), 0, index_data);
 
         let pipeline = if filled {
             &self.solid_filled_pipeline
@@ -275,40 +316,52 @@ impl UIPresenter {
             color.b as f32 / 255.0,
             color.a as f32 / 255.0,
         ];
+        let color_alloc = device.allocate_uniform(&color_uniform);
 
-        let color_buffer = device.create_buffer_with_data(
-            &color_uniform,
-            wgpu::BufferUsages::UNIFORM,
-        );
+        {
+            let mut bind_groups = self.solid_bind_groups.borrow_mut();
+            let bind_group = bind_groups.entry(color_alloc.chunk_id).or_insert_with(|| {
+                let bind_group_layout = pipeline.get_bind_group_layout(0);
+                device.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("UI Solid Dynamic BindGroup"),
+                    layout: &bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(
+                                self.cached_transform_buffer.as_entire_buffer_binding(),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &color_alloc.buffer,
+                                offset: 0,
+                                size: NonZeroU64::new(color_alloc.size),
+                            }),
+                        },
+                    ],
+                })
+            });
 
-        let bind_group_layout = pipeline.get_bind_group_layout(0);
-        let bind_group = device.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("UI Solid BindGroup"),
-            layout: &bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(self.cached_transform_buffer.slice(..).into()),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Buffer(color_buffer.slice(..).into()),
-                },
-            ],
-        });
-
-        if let Some(ref render_target) = self.render_target {
-            device.draw_instanced(
+            device.draw_instanced_with_dynamic_offsets(
                 &RenderTarget::Framebuffer(render_target),
                 pipeline,
-                &[bind_group],
-                &[(&vertex_buffer, 0)],
-                Some((&index_buffer, 0, wgpu::IndexFormat::Uint32)),
+                &[(bind_group, &[color_alloc.offset])],
+                &[(allocator.get_buffer(vertex_buffer_id), 0)],
+                Some((
+                    allocator.get_buffer(index_buffer_id),
+                    0,
+                    wgpu::IndexFormat::Uint32,
+                )),
                 index_data.len() as u32,
                 1,
                 None,
             );
         }
+
+        allocator.free_buffer(vertex_buffer_id);
+        allocator.free_buffer(index_buffer_id);
     }
 
     pub fn draw_text(
@@ -645,64 +698,98 @@ impl UIPresenter {
     fn draw_texture_with_vertex_data(
         &self,
         device: &Device,
-        _allocator: &mut GpuMemoryAllocator,
+        allocator: &mut GpuMemoryAllocator,
         vertex_data: &[DebugTextureVertex],
         index_data: &[u32],
         texture: &Texture,
         color: ColorU,
     ) {
-        let vertex_buffer = device.create_buffer_with_data(vertex_data, wgpu::BufferUsages::VERTEX);
-        let index_buffer = device.create_buffer_with_data(index_data, wgpu::BufferUsages::INDEX);
+        if vertex_data.is_empty() || index_data.is_empty() {
+            return;
+        }
+        let render_target = match self.render_target {
+            Some(ref render_target) => render_target,
+            None => return,
+        };
+
+        self.sync_transform_buffer(device);
+
+        let vertex_buffer_id = allocator.allocate_buffer::<DebugTextureVertex>(
+            device,
+            vertex_data.len() as u64,
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            BufferTag("UI Texture Vertex"),
+        );
+        let index_buffer_id = allocator.allocate_buffer::<u32>(
+            device,
+            index_data.len() as u64,
+            wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            BufferTag("UI Texture Index"),
+        );
+        device.upload_to_buffer(allocator.get_buffer(vertex_buffer_id), 0, vertex_data);
+        device.upload_to_buffer(allocator.get_buffer(index_buffer_id), 0, index_data);
+
+        let color_uniform = [
+            color.r as f32 / 255.0,
+            color.g as f32 / 255.0,
+            color.b as f32 / 255.0,
+            color.a as f32 / 255.0,
+        ];
+        let color_alloc = device.allocate_uniform(&color_uniform);
+
         {
-            let color_uniform = [
-                color.r as f32 / 255.0,
-                color.g as f32 / 255.0,
-                color.b as f32 / 255.0,
-                color.a as f32 / 255.0,
-            ];
-
-            let color_buffer = device.create_buffer_with_data(
-                &color_uniform,
-                wgpu::BufferUsages::UNIFORM,
-            );
-
-            let bind_group_layout = self.texture_pipeline.get_bind_group_layout(0);
-            let bind_group = device.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("UI Texture BindGroup"),
-                layout: &bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Buffer(self.cached_transform_buffer.slice(..).into()),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Buffer(color_buffer.slice(..).into()),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&self.cached_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&texture.view),
-                    },
-                ],
+            let mut bind_groups = self.texture_bind_groups.borrow_mut();
+            let key = (color_alloc.chunk_id, texture.view.clone());
+            let bind_group = bind_groups.entry(key).or_insert_with(|| {
+                let bind_group_layout = self.texture_pipeline.get_bind_group_layout(0);
+                device.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("UI Texture Dynamic BindGroup"),
+                    layout: &bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(
+                                self.cached_transform_buffer.as_entire_buffer_binding(),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &color_alloc.buffer,
+                                offset: 0,
+                                size: NonZeroU64::new(color_alloc.size),
+                            }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.cached_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&texture.view),
+                        },
+                    ],
+                })
             });
 
-            if let Some(ref render_target) = self.render_target {
-                device.draw_instanced(
-                    &RenderTarget::Framebuffer(render_target),
-                    &self.texture_pipeline,
-                    &[bind_group],
-                    &[(&vertex_buffer, 0)],
-                    Some((&index_buffer, 0, wgpu::IndexFormat::Uint32)),
-                    index_data.len() as u32,
-                    1,
-                    None,
-                );
-            }
+            device.draw_instanced_with_dynamic_offsets(
+                &RenderTarget::Framebuffer(render_target),
+                &self.texture_pipeline,
+                &[(bind_group, &[color_alloc.offset])],
+                &[(allocator.get_buffer(vertex_buffer_id), 0)],
+                Some((
+                    allocator.get_buffer(index_buffer_id),
+                    0,
+                    wgpu::IndexFormat::Uint32,
+                )),
+                index_data.len() as u32,
+                1,
+                None,
+            );
         }
+
+        allocator.free_buffer(vertex_buffer_id);
+        allocator.free_buffer(index_buffer_id);
     }
 
     pub fn draw_button(

@@ -16,6 +16,9 @@ extern crate bitflags;
 extern crate log;
 
 pub mod allocator;
+pub mod uniform_pool;
+
+use crate::uniform_pool::{UniformAllocation, UniformPool};
 
 use fxhash::FxHashMap;
 use half::f16;
@@ -39,6 +42,7 @@ pub struct Device {
     pub backend_name: String,
     pub(crate) encoder: Arc<RefCell<Option<wgpu::CommandEncoder>>>,
     pub(crate) samplers: Arc<Mutex<FxHashMap<TextureSamplingFlags, wgpu::Sampler>>>,
+    pub(crate) uniform_pool: Arc<Mutex<UniformPool>>,
 }
 
 pub struct TimerQuery {
@@ -101,6 +105,7 @@ impl Device {
         device_name: String,
         backend_name: String,
     ) -> Device {
+        let uniform_pool = Arc::new(Mutex::new(UniformPool::new(&device)));
         Device {
             device,
             queue,
@@ -108,6 +113,7 @@ impl Device {
             backend_name,
             encoder: Arc::new(RefCell::new(None)),
             samplers: Arc::new(Mutex::new(FxHashMap::default())),
+            uniform_pool,
         }
     }
 
@@ -299,10 +305,18 @@ impl Device {
         }
     }
 
+    pub fn allocate_uniform<T: bytemuck::Pod>(&self, data: &T) -> UniformAllocation {
+        self.uniform_pool
+            .lock()
+            .unwrap()
+            .allocate(&self.device, &self.queue, data)
+    }
+
     pub fn end_commands(&self) {
         let mut encoder = self.encoder.borrow_mut();
         if let Some(e) = encoder.take() {
             self.queue.submit(std::iter::once(e.finish()));
+            self.uniform_pool.lock().unwrap().on_submit();
         }
     }
 
@@ -325,6 +339,31 @@ impl Device {
         target: &RenderTarget,
         pipeline: &wgpu::RenderPipeline,
         bind_groups: &[wgpu::BindGroup],
+        vertex_buffers: &[(&wgpu::Buffer, u64)],
+        index_buffer: Option<(&wgpu::Buffer, u64, wgpu::IndexFormat)>,
+        count: u32,
+        instances: u32,
+        clear_color: Option<ColorF>,
+    ) {
+        let refs: Vec<(&wgpu::BindGroup, &[u32])> =
+            bind_groups.iter().map(|bg| (bg, &[][..])).collect();
+        self.draw_instanced_with_dynamic_offsets(
+            target,
+            pipeline,
+            &refs,
+            vertex_buffers,
+            index_buffer,
+            count,
+            instances,
+            clear_color,
+        );
+    }
+
+    pub fn draw_instanced_with_dynamic_offsets(
+        &self,
+        target: &RenderTarget,
+        pipeline: &wgpu::RenderPipeline,
+        bind_groups: &[(&wgpu::BindGroup, &[u32])],
         vertex_buffers: &[(&wgpu::Buffer, u64)],
         index_buffer: Option<(&wgpu::Buffer, u64, wgpu::IndexFormat)>,
         count: u32,
@@ -371,8 +410,8 @@ impl Device {
         });
 
         render_pass.set_pipeline(pipeline);
-        for (i, bg) in bind_groups.iter().enumerate() {
-            render_pass.set_bind_group(i as u32, bg, &[]);
+        for (i, (bg, dynamic_offsets)) in bind_groups.iter().enumerate() {
+            render_pass.set_bind_group(i as u32, *bg, dynamic_offsets);
         }
 
         for (i, (buffer, offset)) in vertex_buffers.iter().enumerate() {
@@ -1432,8 +1471,8 @@ impl Device {
                             visibility: wgpu::ShaderStages::FRAGMENT,
                             ty: wgpu::BindingType::Buffer {
                                 ty: wgpu::BufferBindingType::Uniform,
-                                has_dynamic_offset: false,
-                                min_binding_size: None,
+                                has_dynamic_offset: true,
+                                min_binding_size: std::num::NonZeroU64::new(16),
                             },
                             count: None,
                         },
@@ -1513,8 +1552,8 @@ impl Device {
                             visibility: wgpu::ShaderStages::FRAGMENT,
                             ty: wgpu::BindingType::Buffer {
                                 ty: wgpu::BufferBindingType::Uniform,
-                                has_dynamic_offset: false,
-                                min_binding_size: None,
+                                has_dynamic_offset: true,
+                                min_binding_size: std::num::NonZeroU64::new(16),
                             },
                             count: None,
                         },
