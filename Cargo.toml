@@ -1,6 +1,5 @@
 [workspace]
 members = [
-    "c",
     "canvas",
     "color",
     "content",

@@ -12,8 +12,9 @@ Pathfinder 3 is a fast, practical, GPU-based rasterizer for fonts and vector gra
 
 Pathfinder contains a library that implements a subset of the
 [HTML canvas API](https://developer.mozilla.org/en-US/docs/Web/API/Canvas_API). You can quickly add
-vector rendering to any Rust or C/C++ app with it. The library is available on `crates.io`. See
-`examples/canvas_minimal` for a small example of usage.
+vector rendering to any Rust app with it. See `examples/canvas_minimal` for a small example of
+usage. (Looking for C/C++ support? Check out the C++ port at
+[floppyhammer/pathfinder-cpp](https://github.com/floppyhammer/pathfinder-cpp).)
 
 ### Demos
 
@@ -33,8 +34,8 @@ can run the `canvas_nanovg` example like so:
 
 The project features:
 
-* Rust and C bindings, for easy embedding in your own applications regardless of programming
-  language. (Note that the C bindings are currently less complete; pull requests are welcome!)
+* Modular Rust crates for easy embedding in your own Rust applications. (For C/C++ integration or
+  a C interface, see [floppyhammer/pathfinder-cpp](https://github.com/floppyhammer/pathfinder-cpp).)
 
 * GPU compute-based rendering, where available. Pathfinder has two rendering modes: D3D11, which is
   based on compute, and D3D9, which is based on hardware rasterization. (Note that these names are
@@ -80,8 +81,6 @@ The project features:
 
 ## Building
 
-Pathfinder can be used from either Rust or C/C++. See the appropriate section below.
-
 ### Rust
 
 Simply run `cargo build --release` at top level to build all the crates. Pathfinder is a set of
@@ -90,18 +89,11 @@ The libraries are available on `crates.io` with the `pathfinder_` prefix (e.g.
 `pathfinder_canvas`), but you may wish to use the `main` branch for the latest features and bug
 fixes.
 
-### C
+### C / C++
 
-The C bindings use [cargo-c](https://github.com/lu-zero/cargo-c). Install `cargo-c` with
-`cargo install cargo-c`, and then use a command like:
-
-    $ cargo cinstall --destdir=/tmp/pathfinder-destdir --manifest-path c/Cargo.toml
-    $ sudo cp -a /tmp/pathfinder-destdir/* /
-
-The resulting library is usable via `pkg-config` as `pathfinder`. For examples of use, see the
-examples in the `examples/` directory beginning with `c_`.
-
-`cargo-c` has a variety of other options such as `--prefix`, which may be useful for packagers.
+C bindings have been removed from this `wgpu` migration fork. If you need C/C++ support or a C
+interface, please refer to the C++ port at
+[floppyhammer/pathfinder-cpp](https://github.com/floppyhammer/pathfinder-cpp).
 
 ## Community
 

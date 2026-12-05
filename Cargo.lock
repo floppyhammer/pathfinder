@@ -2528,26 +2528,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pathfinder_c"
-version = "0.1.0"
-dependencies = [
- "font-kit",
- "foreign-types 0.3.2",
- "gl",
- "libc",
- "pathfinder_canvas",
- "pathfinder_color",
- "pathfinder_content",
- "pathfinder_geometry",
- "pathfinder_gpu",
- "pathfinder_renderer",
- "pathfinder_resources",
- "pathfinder_simd",
- "pathfinder_svg",
- "usvg",
-]
-
-[[package]]
 name = "pathfinder_canvas"
 version = "0.5.0"
 dependencies = [
