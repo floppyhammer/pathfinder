@@ -128,6 +128,8 @@ impl<W> DemoApp<W> where W: Window {
         let (mut scene, message) = content.render(viewport.size(), &[], Transform2F::default());
 
         let renderer = Renderer::new(device, resources, level, render_options);
+        let actual_level = renderer.level();
+        ui_model.gpu_rendering_enabled = actual_level == RendererLevel::D3D11;
 
         let scene_metadata = SceneMetadata::new_clipping_view_box(&mut scene,
                                                                   viewport.size());
@@ -139,7 +141,7 @@ impl<W> DemoApp<W> where W: Window {
             SceneMetadata::new_clipping_view_box(&mut scene, viewport.size());
         }
 
-        let scene_proxy = SceneProxy::from_scene(scene, level, executor);
+        let scene_proxy = SceneProxy::from_scene(scene, actual_level, executor);
 
         let mut message_epoch = 0;
         emit_message::<W>(
