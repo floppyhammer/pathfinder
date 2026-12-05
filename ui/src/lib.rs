@@ -147,16 +147,7 @@ impl UIPresenter {
         let corner_outline_rect = RectI::new(Vector2I::default(), corner_outline_size);
         device.upload_to_texture(&corner_outline_texture, corner_outline_rect, TextureDataRef::U8(&corner_outline_image));
 
-        let cached_sampler = device.device.create_sampler(&wgpu::SamplerDescriptor {
-            label: None,
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+        let cached_sampler = device.get_default_sampler();
 
         let transform = [
             2.0 / framebuffer_size.x() as f32, 0.0, 0.0, 0.0,

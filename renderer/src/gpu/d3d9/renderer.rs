@@ -289,10 +289,7 @@ impl RendererD3D9 {
         core.device.upload_to_buffer(globals_buffer, 0, &[globals]);
 
         let area_lut_view = &area_lut_texture.view;
-        let sampler = core
-            .device
-            .device
-            .create_sampler(&wgpu::SamplerDescriptor::default());
+        let sampler = core.device.get_default_sampler();
 
         let bind_group = core
             .device
@@ -428,10 +425,7 @@ impl RendererD3D9 {
         let temp_mask_texture = core.allocator.get_texture(temp_mask_texture_id);
         let temp_mask_view = temp_mask_texture.create_default_view();
 
-        let sampler = core
-            .device
-            .device
-            .create_sampler(&wgpu::SamplerDescriptor::default());
+        let sampler = core.device.get_default_sampler();
         let clip_buffer = core.allocator.get_buffer(clip_buffer_info.clip_buffer_id);
         let quad_vertex_positions_buffer = core
             .allocator
@@ -726,10 +720,7 @@ impl RendererD3D9 {
                 }],
             });
 
-        let sampler = core
-            .device
-            .device
-            .create_sampler(&wgpu::SamplerDescriptor::default());
+        let sampler = core.device.get_default_sampler();
         let mask_storage = core.mask_storage.as_ref().unwrap();
         let mask_texture = core.allocator.get_texture(mask_storage.texture_id);
 

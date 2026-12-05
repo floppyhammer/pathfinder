@@ -1136,10 +1136,7 @@ impl RendererD3D11 {
         core.device
             .upload_to_buffer(alpha_tile_range_buffer, 0, &[alpha_tile_range]);
 
-        let sampler = core
-            .device
-            .device
-            .create_sampler(&wgpu::SamplerDescriptor::default());
+        let sampler = core.device.get_default_sampler();
 
         let bind_group_0 = core
             .device
@@ -1451,7 +1448,7 @@ impl RendererD3D11 {
             }],
         });
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let sampler = core.device.get_default_sampler();
         let metadata_texture = core.allocator.get_texture(core.texture_metadata_texture_id);
 
         let bind_group_2 = device.create_bind_group(&wgpu::BindGroupDescriptor {

@@ -17,6 +17,7 @@ extern crate log;
 
 pub mod allocator;
 
+use fxhash::FxHashMap;
 use half::f16;
 use image::ImageFormat;
 use pathfinder_color::ColorF;
@@ -26,7 +27,7 @@ use pathfinder_geometry::vector::{vec2i, Vector2I};
 use pathfinder_resources::ResourceLoader;
 use pathfinder_simd::default::{F32x2, F32x4, I32x2};
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wgpu::util::DeviceExt;
 
@@ -37,6 +38,7 @@ pub struct Device {
     pub device_name: String,
     pub backend_name: String,
     pub(crate) encoder: Arc<RefCell<Option<wgpu::CommandEncoder>>>,
+    pub(crate) samplers: Arc<Mutex<FxHashMap<TextureSamplingFlags, wgpu::Sampler>>>,
 }
 
 pub struct TimerQuery {
@@ -105,7 +107,53 @@ impl Device {
             device_name,
             backend_name,
             encoder: Arc::new(RefCell::new(None)),
+            samplers: Arc::new(Mutex::new(FxHashMap::default())),
         }
+    }
+
+    pub fn get_sampler(&self, flags: TextureSamplingFlags) -> wgpu::Sampler {
+        let mut samplers = self.samplers.lock().unwrap();
+        if let Some(sampler) = samplers.get(&flags) {
+            return sampler.clone();
+        }
+
+        let address_mode_u = if flags.contains(TextureSamplingFlags::REPEAT_U) {
+            wgpu::AddressMode::Repeat
+        } else {
+            wgpu::AddressMode::ClampToEdge
+        };
+        let address_mode_v = if flags.contains(TextureSamplingFlags::REPEAT_V) {
+            wgpu::AddressMode::Repeat
+        } else {
+            wgpu::AddressMode::ClampToEdge
+        };
+        let min_filter = if flags.contains(TextureSamplingFlags::NEAREST_MIN) {
+            wgpu::FilterMode::Nearest
+        } else {
+            wgpu::FilterMode::Linear
+        };
+        let mag_filter = if flags.contains(TextureSamplingFlags::NEAREST_MAG) {
+            wgpu::FilterMode::Nearest
+        } else {
+            wgpu::FilterMode::Linear
+        };
+
+        let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Cached Sampler"),
+            address_mode_u,
+            address_mode_v,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter,
+            min_filter,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        samplers.insert(flags, sampler.clone());
+        sampler
+    }
+
+    pub fn get_default_sampler(&self) -> wgpu::Sampler {
+        self.get_sampler(TextureSamplingFlags::NEAREST_MIN | TextureSamplingFlags::NEAREST_MAG)
     }
 
     pub fn backend_name(&self) -> &str {

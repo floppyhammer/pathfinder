@@ -36,8 +36,7 @@ use pathfinder_geometry::util;
 use pathfinder_geometry::vector::{vec2f, vec2i, Vector2I};
 use pathfinder_gpu::allocator::{BufferID, BufferTag};
 use pathfinder_gpu::allocator::{GpuMemoryAllocator, TextureID, TextureTag};
-use pathfinder_gpu::Device;
-use pathfinder_gpu::RenderTarget;
+use pathfinder_gpu::{Device, RenderTarget, TextureSamplingFlags};
 use pathfinder_gpu::Texture;
 use pathfinder_resources::ResourceLoader;
 use pathfinder_simd::default::{F32x2, F32x4};
@@ -544,16 +543,7 @@ impl Renderer {
         self.core.device
             .upload_to_buffer(globals_buffer, 0, &globals_data);
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Blit Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+        let sampler = self.core.device.get_sampler(TextureSamplingFlags::empty());
 
         let bg0_layout = self.blit_pipeline.get_bind_group_layout(0);
         let bg1_layout = self.blit_pipeline.get_bind_group_layout(1);
