@@ -30,6 +30,7 @@ use pathfinder_geometry::vector::{vec2i, Vector2I};
 use pathfinder_resources::ResourceLoader;
 use pathfinder_simd::default::{F32x2, F32x4, I32x2};
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wgpu::util::DeviceExt;
@@ -45,33 +46,55 @@ pub struct Device {
     pub(crate) uniform_pool: Arc<Mutex<UniformPool>>,
 }
 
+struct GpuTimer {
+    query_set: wgpu::QuerySet,
+    resolve_buf: wgpu::Buffer,
+    readback_buf: wgpu::Buffer,
+    state: Arc<AtomicU8>, // 0: idle, 1: recorded, 2: mapping, 3: ready, 4: failed
+}
+
 pub struct TimerQuery {
+    gpu: Option<GpuTimer>,
     start_time: Option<std::time::Instant>,
     end_time: Option<std::time::Instant>,
 }
 
 impl TimerQuery {
-    fn new() -> TimerQuery {
-        TimerQuery {
-            start_time: None,
-            end_time: None,
-        }
+    fn new(device: &wgpu::Device) -> TimerQuery {
+        let gpu = device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+            .then(|| GpuTimer {
+                query_set: device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: None,
+                    ty: wgpu::QueryType::Timestamp,
+                    count: 2,
+                }),
+                resolve_buf: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: 16,
+                    usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                }),
+                readback_buf: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: 16,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                }),
+                state: Arc::new(AtomicU8::new(0)),
+            });
+        TimerQuery { gpu, start_time: None, end_time: None }
     }
+}
 
-    fn begin(&mut self) {
-        self.start_time = Some(std::time::Instant::now());
-    }
-
-    fn end(&mut self) {
-        self.end_time = Some(std::time::Instant::now());
-    }
-
-    fn elapsed(&self) -> Option<Duration> {
-        match (self.start_time, self.end_time) {
-            (Some(start), Some(end)) => Some(end - start),
-            _ => None,
-        }
-    }
+#[derive(Default)]
+pub struct TextureDataReceiver {
+    buffer: Option<wgpu::Buffer>,
+    width: u32,
+    height: u32,
+    padded_bytes_per_row: u32,
+    bytes_per_pixel: u32,
 }
 
 #[derive(Clone)]
@@ -389,7 +412,10 @@ impl Device {
 
         let view = match target {
             RenderTarget::Framebuffer(v) => v,
-            RenderTarget::Default => panic!("Default target not supported"),
+            RenderTarget::Default => {
+                warn!("RenderTarget::Default is not supported; pass RenderTarget::Framebuffer");
+                return;
+            }
         };
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -506,27 +532,129 @@ impl Device {
     }
 
     pub fn create_timer_query(&self) -> TimerQuery {
-        TimerQuery::new()
+        TimerQuery::new(&self.device)
     }
 
     pub fn begin_timer_query(&self, query: &mut TimerQuery) {
-        query.begin();
+        if let Some(ref gpu) = query.gpu {
+            if gpu.state.swap(0, Ordering::AcqRel) == 3 {
+                gpu.readback_buf.unmap();
+            }
+            self.with_encoder(|e| e.write_timestamp(&gpu.query_set, 0));
+        } else {
+            query.start_time = Some(std::time::Instant::now());
+        }
     }
 
     pub fn end_timer_query(&self, query: &mut TimerQuery) {
-        query.end();
+        if let Some(ref gpu) = query.gpu {
+            self.with_encoder(|e| {
+                e.write_timestamp(&gpu.query_set, 1);
+                e.resolve_query_set(&gpu.query_set, 0..2, &gpu.resolve_buf, 0);
+                e.copy_buffer_to_buffer(&gpu.resolve_buf, 0, &gpu.readback_buf, 0, 16);
+            });
+            gpu.state.store(1, Ordering::Release);
+        } else {
+            query.end_time = Some(std::time::Instant::now());
+        }
     }
 
     pub fn try_recv_timer_query(&self, query: &TimerQuery) -> Option<Duration> {
-        query.elapsed()
+        let Some(ref gpu) = query.gpu else {
+            return match (query.start_time, query.end_time) {
+                (Some(s), Some(e)) => Some(e.saturating_duration_since(s)),
+                _ => None,
+            };
+        };
+        if gpu.state.compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            let state = gpu.state.clone();
+            gpu.readback_buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                state.store(if r.is_ok() { 3 } else { 4 }, Ordering::Release);
+            });
+        }
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        if gpu.state.load(Ordering::Acquire) != 3 {
+            return None;
+        }
+        let data = gpu.readback_buf.slice(..).get_mapped_range();
+        let ts: &[u64] = bytemuck::cast_slice(&data);
+        let ticks = ts[1].saturating_sub(ts[0]);
+        drop(data);
+        gpu.readback_buf.unmap();
+        gpu.state.store(0, Ordering::Release);
+        Some(Duration::from_nanos((ticks as f64 * self.queue.get_timestamp_period() as f64) as u64))
     }
 
-    pub fn read_pixels(&self, _target: &RenderTarget, _viewport: RectI) -> () {
-        ()
+    pub fn read_pixels(&self, _target: &RenderTarget, _viewport: RectI) -> TextureDataReceiver {
+        warn!("read_pixels cannot read from RenderTarget; use read_texture_pixels instead");
+        TextureDataReceiver::default()
     }
 
-    pub fn recv_texture_data(&self, _receiver: &()) -> TextureData {
-        TextureData::U8(vec![])
+    pub fn read_texture_pixels(&self, texture: &Texture, viewport: RectI) -> TextureDataReceiver {
+        let ox = viewport.origin().x().max(0) as u32;
+        let oy = viewport.origin().y().max(0) as u32;
+        let width = (viewport.size().x().max(0) as u32).min((texture.size.x().max(0) as u32).saturating_sub(ox));
+        let height = (viewport.size().y().max(0) as u32).min((texture.size.y().max(0) as u32).saturating_sub(oy));
+        let bytes_per_pixel = texture.format.block_copy_size(None).unwrap_or(4);
+        if width == 0 || height == 0 {
+            return TextureDataReceiver::default();
+        }
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_bytes_per_row = (width * bytes_per_pixel + align - 1) / align * align;
+        let buffer = self.create_buffer(
+            (padded_bytes_per_row * height) as u64,
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        );
+        self.with_encoder(|e| {
+            e.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: ox, y: oy, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded_bytes_per_row),
+                        rows_per_image: Some(height),
+                    },
+                },
+                wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            );
+        });
+        self.end_commands();
+        TextureDataReceiver {
+            buffer: Some(buffer),
+            width,
+            height,
+            padded_bytes_per_row,
+            bytes_per_pixel,
+        }
+    }
+
+    pub fn recv_texture_data(&self, receiver: &TextureDataReceiver) -> TextureData {
+        let Some(ref buffer) = receiver.buffer else {
+            return TextureData::U8(vec![]);
+        };
+        let slice = buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        if rx.recv().ok().and_then(|r| r.ok()).is_none() {
+            return TextureData::U8(vec![]);
+        }
+        let mapped = slice.get_mapped_range();
+        let row_bytes = (receiver.width * receiver.bytes_per_pixel) as usize;
+        let mut pixels = Vec::with_capacity(row_bytes * receiver.height as usize);
+        for row in 0..receiver.height as usize {
+            let start = row * receiver.padded_bytes_per_row as usize;
+            pixels.extend_from_slice(&mapped[start..start + row_bytes]);
+        }
+        drop(mapped);
+        buffer.unmap();
+        TextureData::U8(pixels)
     }
 
     pub fn create_blit_pipeline(

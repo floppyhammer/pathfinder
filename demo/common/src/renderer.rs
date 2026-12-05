@@ -15,7 +15,7 @@ use crate::{DemoApp, UIVisibility};
 use image::ColorType;
 use pathfinder_geometry::rect::RectI;
 use pathfinder_geometry::vector::Vector2I;
-use pathfinder_gpu::{RenderTarget, TextureData};
+use pathfinder_gpu::TextureData;
 use pathfinder_renderer::gpu::options::{DestFramebuffer, RendererOptions};
 use std::path::PathBuf;
 
@@ -63,8 +63,9 @@ impl<W> DemoApp<W> where W: Window {
     pub fn take_raster_screenshot(&mut self, path: PathBuf) {
         let drawable_size = self.window_size.device_size();
         let viewport = RectI::new(Vector2I::default(), drawable_size);
+        let texture = self.renderer.intermediate_dest_texture();
         let texture_data_receiver =
-            self.renderer.device().read_pixels(&RenderTarget::Default, viewport);
+            self.renderer.device().read_texture_pixels(texture, viewport);
         let pixels = match self.renderer.device().recv_texture_data(&texture_data_receiver) {
             TextureData::U8(pixels) => pixels,
             _ => panic!("Unexpected pixel format for screenshot!"),

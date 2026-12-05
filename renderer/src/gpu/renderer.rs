@@ -163,7 +163,10 @@ impl RendererCore {
 
     pub fn draw_render_target(&self) -> RenderTarget {
         match self.options.dest {
-            DestFramebuffer::Default { .. } => RenderTarget::Default,
+            DestFramebuffer::Default { .. } => {
+                let texture = self.allocator.get_texture(self.intermediate_dest_texture_id);
+                RenderTarget::Framebuffer(&texture.view)
+            }
             DestFramebuffer::Other(ref texture) => RenderTarget::Framebuffer(&texture.view),
         }
     }
@@ -649,15 +652,6 @@ impl Renderer {
 
     pub fn enable_depth(&mut self) {
         self.core.renderer_flags.insert(RendererFlags::USE_DEPTH);
-    }
-
-    pub fn reproject_texture(
-        &mut self,
-        texture: &Texture,
-        old_transform: &Transform4F,
-        new_transform: &Transform4F,
-    ) {
-        // TODO: Implement reprojection pass
     }
 
     pub fn begin_scene(&mut self) {
