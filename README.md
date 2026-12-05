@@ -1,12 +1,12 @@
-# Pathfinder 3 (`wgpu` Migration Fork)
+# Pathfinder (`wgpu` Migration Fork)
 
 <p align="center">
   <img src="resources/svg/pathfinder_logo.svg" width="300" alt="Logo">
 </p>
 
-Pathfinder 3 is a fast, practical, GPU-based rasterizer for fonts and vector graphics using wgpu.
+Pathfinder is a fast, practical, GPU-based rasterizer for fonts and vector graphics using wgpu.
 
-> 💡 **Maintenance Note**: This is a modernized fork of the original `servo/pathfinder` repository. Since the upstream project is no longer actively maintained, this fork aims to breathe new life into Pathfinder by migrating its graphics pipeline to `wgpu`, resolving modern compilation errors, and keeping the technology alive.
+> 💡 **Maintenance Note**: This is a modernized fork of the original `servo/pathfinder` repository (based on the Pathfinder 3 tile-based GPU rendering architecture). Since the upstream project is no longer actively maintained, this fork aims to breathe new life into Pathfinder by migrating its graphics pipeline to `wgpu`, resolving modern compilation errors, and keeping the technology alive.
 
 ## Quick start
 
@@ -61,7 +61,7 @@ The project features:
   order to make text easier to read at small sizes. The library also has support for gamma
   correction.
 
-* Support for SVG. Pathfinder 3 is designed to efficiently handle workloads that consist of many
+* Support for SVG. Pathfinder is designed to efficiently handle workloads that consist of many
   overlapping vector paths, such as those commonly found in complex SVG and PDF files. It performs
   tile-based occlusion culling, which often results in dramatic performance wins over typical
   software renderers that use the painter's algorithm. A simple loader that leverages the `resvg`
