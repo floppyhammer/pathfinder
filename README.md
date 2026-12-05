@@ -85,9 +85,16 @@ The project features:
 
 Simply run `cargo build --release` at top level to build all the crates. Pathfinder is a set of
 modular crates, allowing you to select only the parts of the library you need and omit the rest.
-The libraries are available on `crates.io` with the `pathfinder_` prefix (e.g.
-`pathfinder_canvas`), but you may wish to use the `main` branch for the latest features and bug
-fixes.
+
+> **Note**: This `wgpu` fork is **not** published on `crates.io` (the `pathfinder_*` crates on
+> `crates.io` belong to the legacy upstream version). To use this fork in your Rust project, add the
+> crates directly via Git in your `Cargo.toml`:
+>
+> ```toml
+> [dependencies]
+> pathfinder_canvas = { git = "https://github.com/floppyhammer/pathfinder" }
+> pathfinder_renderer = { git = "https://github.com/floppyhammer/pathfinder" }
+> ```
 
 ### C / C++
 
