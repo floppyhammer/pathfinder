@@ -57,7 +57,6 @@ pub mod window;
 
 mod camera;
 mod concurrent;
-mod device;
 mod renderer;
 mod ui;
 
