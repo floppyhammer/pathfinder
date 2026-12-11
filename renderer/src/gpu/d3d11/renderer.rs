@@ -24,7 +24,7 @@ use pathfinder_gpu::allocator::{BufferID, BufferTag, GpuMemoryAllocator};
 use pathfinder_gpu::Device;
 use pathfinder_resources::ResourceLoader;
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use vec_map::VecMap;
 
@@ -43,8 +43,102 @@ pub(crate) const SORT_WORKGROUP_SIZE: u32 = 64;
 const LOAD_ACTION_CLEAR: i32 = 0;
 const LOAD_ACTION_LOAD: i32 = 1;
 
-const INITIAL_ALLOCATED_MICROLINE_COUNT: u32 = 1024 * 16;
-const INITIAL_ALLOCATED_FILL_COUNT: u32 = 1024 * 16;
+const INITIAL_ALLOCATED_MICROLINE_COUNT: u32 = 1024 * 64;
+const INITIAL_ALLOCATED_FILL_COUNT: u32 = 1024 * 64;
+
+const READBACK_IDLE: u8 = 0;
+const READBACK_PENDING_SUBMIT: u8 = 1;
+const READBACK_MAPPING: u8 = 2;
+const READBACK_MAPPED: u8 = 3;
+const READBACK_FAILED: u8 = 4;
+
+/// Non-blocking single-slot GPU-to-CPU counter readback.
+/// Transitions: IDLE -> PENDING_SUBMIT (copy recorded) -> MAPPING (map_async after submit) -> MAPPED/FAILED.
+struct AsyncCounterReadback {
+    buffer_id: Option<BufferID>,
+    state: Arc<AtomicU8>,
+}
+
+impl AsyncCounterReadback {
+    fn new() -> Self {
+        Self {
+            buffer_id: None,
+            state: Arc::new(AtomicU8::new(READBACK_IDLE)),
+        }
+    }
+
+    /// Polls any in-flight mapping without blocking and returns the counter at `index` if ready.
+    fn poll_and_take(&mut self, core: &RendererCore, index: usize) -> Option<u32> {
+        let state = self.state.load(Ordering::Acquire);
+        if state == READBACK_MAPPING {
+            let _ = core.device.device.poll(wgpu::PollType::Poll);
+        }
+        let state = self.state.load(Ordering::Acquire);
+        if state == READBACK_MAPPED {
+            let buffer = core.allocator.get_buffer(self.buffer_id?);
+            let data = buffer.slice(0..32).get_mapped_range();
+            let count = bytemuck::from_bytes::<[u32; 8]>(&data)[index];
+            drop(data);
+            buffer.unmap();
+            self.state.store(READBACK_IDLE, Ordering::Release);
+            return Some(count);
+        }
+        if state == READBACK_FAILED {
+            self.state.store(READBACK_IDLE, Ordering::Release);
+        }
+        None
+    }
+
+    fn prepare_buffer(&mut self, core: &mut RendererCore, tag: &'static str) -> Option<BufferID> {
+        if self.state.load(Ordering::Acquire) != READBACK_IDLE {
+            return None;
+        }
+        if self.buffer_id.is_none() {
+            self.buffer_id = Some(core.allocator.allocate_buffer::<u32>(
+                &core.device,
+                FILL_INDIRECT_DRAW_PARAMS_SIZE as u64,
+                wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                BufferTag(tag),
+            ));
+        }
+        self.buffer_id
+    }
+
+    fn mark_copied(&self) {
+        self.state.store(READBACK_PENDING_SUBMIT, Ordering::Release);
+    }
+
+    /// Must be called after `end_commands()` submits the copy so `map_async` doesn't race the encoder.
+    fn begin_map_if_pending(&self, core: &RendererCore) {
+        if self
+            .state
+            .compare_exchange(
+                READBACK_PENDING_SUBMIT,
+                READBACK_MAPPING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            if let Some(buffer_id) = self.buffer_id {
+                let buffer = core.allocator.get_buffer(buffer_id);
+                let state = self.state.clone();
+                buffer
+                    .slice(0..32)
+                    .map_async(wgpu::MapMode::Read, move |result| {
+                        let next = if result.is_ok() {
+                            READBACK_MAPPED
+                        } else {
+                            READBACK_FAILED
+                        };
+                        state.store(next, Ordering::Release);
+                    });
+            } else {
+                self.state.store(READBACK_IDLE, Ordering::Release);
+            }
+        }
+    }
+}
 
 pub(crate) struct RendererD3D11 {
     dice_pipeline: wgpu::ComputePipeline,
@@ -57,6 +151,8 @@ pub(crate) struct RendererD3D11 {
 
     allocated_microline_count: u32,
     allocated_fill_count: u32,
+    dice_readback: AsyncCounterReadback,
+    bin_readback: AsyncCounterReadback,
     scene_buffers: SceneBuffers,
     tile_batch_info: VecMap<TileBatchInfoD3D11>,
 }
@@ -85,6 +181,8 @@ impl RendererD3D11 {
             tile_pipeline,
             allocated_fill_count: INITIAL_ALLOCATED_FILL_COUNT,
             allocated_microline_count: INITIAL_ALLOCATED_MICROLINE_COUNT,
+            dice_readback: AsyncCounterReadback::new(),
+            bin_readback: AsyncCounterReadback::new(),
             scene_buffers: SceneBuffers::new(),
             tile_batch_info: VecMap::<TileBatchInfoD3D11>::new(),
         }
@@ -151,51 +249,38 @@ impl RendererD3D11 {
             &batch.prepare_info.backdrops,
         );
 
-        let mut microlines_storage = None;
-        for _ in 0..2 {
-            microlines_storage = self.dice_segments(
-                core,
-                &batch.prepare_info.dice_metadata,
-                batch.segment_count,
-                batch.path_source,
-                batch.prepare_info.transform,
-            );
-            if microlines_storage.is_some() {
-                break;
-            }
-        }
-        let microlines_storage =
-            microlines_storage.expect("Ran out of space for microlines when dicing!");
+        let microlines_storage = self.dice_segments(
+            core,
+            &batch.prepare_info.dice_metadata,
+            batch.segment_count,
+            batch.path_source,
+            batch.prepare_info.transform,
+        );
 
-        let mut fill_buffer_info = None;
-        for _ in 0..2 {
-            self.bound(
-                core,
-                tiles_d3d11_buffer_id,
-                batch.tile_count,
-                &batch.prepare_info.tile_path_info,
-            );
+        self.bound(
+            core,
+            tiles_d3d11_buffer_id,
+            batch.tile_count,
+            &batch.prepare_info.tile_path_info,
+        );
 
-            self.upload_initial_backdrops(
-                core,
-                propagate_metadata_buffer_ids.backdrops,
-                &batch.prepare_info.backdrops,
-            );
+        self.upload_initial_backdrops(
+            core,
+            propagate_metadata_buffer_ids.backdrops,
+            &batch.prepare_info.backdrops,
+        );
 
-            fill_buffer_info = self.bin_segments(
-                core,
-                &microlines_storage,
-                &propagate_metadata_buffer_ids,
-                tiles_d3d11_buffer_id,
-                z_buffer_id,
-            );
-            if fill_buffer_info.is_some() {
-                break;
-            }
-        }
-        let fill_buffer_info = fill_buffer_info.expect("Ran out of space for fills when binning!");
+        let fill_buffer_info = self.bin_segments(
+            core,
+            &microlines_storage,
+            &propagate_metadata_buffer_ids,
+            tiles_d3d11_buffer_id,
+            z_buffer_id,
+        );
 
         core.allocator.free_buffer(microlines_storage.buffer_id);
+        core.allocator
+            .free_buffer(microlines_storage.indirect_params_buffer_id);
 
         let alpha_tiles_buffer_id = self.allocate_alpha_tile_info(core, batch.tile_count);
 
@@ -430,7 +515,22 @@ impl RendererD3D11 {
         segment_count: u32,
         path_source: PathSource,
         transform: Transform2F,
-    ) -> Option<MicrolinesBufferIDsD3D11> {
+    ) -> MicrolinesBufferIDsD3D11 {
+        // Check async readback from prior batches to grow microline capacity without stalling.
+        if let Some(microline_count) = self
+            .dice_readback
+            .poll_and_take(core, BIN_INDIRECT_DRAW_PARAMS_MICROLINE_COUNT_INDEX)
+        {
+            if microline_count > self.allocated_microline_count {
+                self.allocated_microline_count = microline_count.next_power_of_two();
+            }
+        }
+        // Proactively size buffer from segment count to avoid first-frame truncation.
+        let estimated_microlines = segment_count.saturating_mul(4);
+        if estimated_microlines > self.allocated_microline_count {
+            self.allocated_microline_count = estimated_microlines.next_power_of_two();
+        }
+
         let dice_pipeline = &self.dice_pipeline;
 
         #[repr(C)]
@@ -484,17 +584,13 @@ impl RendererD3D11 {
             &core.device,
             FILL_INDIRECT_DRAW_PARAMS_SIZE as u64,
             wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
                 | wgpu::BufferUsages::COPY_SRC
                 | wgpu::BufferUsages::COPY_DST,
             BufferTag("DiceIndirectParams"),
         );
 
-        let readback_buffer_id = core.allocator.allocate_buffer::<i32>(
-            &core.device,
-            FILL_INDIRECT_DRAW_PARAMS_SIZE as u64,
-            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            BufferTag("DiceReadback"),
-        );
+        let readback_buffer_id = self.dice_readback.prepare_buffer(core, "DiceReadback");
 
         // Now, get all buffers (immutable borrows)
         let microlines_buffer = core.allocator.get_buffer(microlines_buffer_id);
@@ -518,17 +614,18 @@ impl RendererD3D11 {
         let globals_buffer = core.allocator.get_buffer(globals_buffer_id);
         core.device.upload_to_buffer(globals_buffer, 0, &[globals]);
 
+        // Initialize [x=0, y=1, z=1] for dispatch_workgroups_indirect in bin_segments.
         let point_indices_count = scene_source_buffers.point_indices_count;
-        let indirect_compute_params: [u32; 8] = [0, 0, 0, 0, point_indices_count, 0, 0, 0];
+        let indirect_compute_params: [u32; 8] = [0, 1, 1, 0, point_indices_count, 0, 0, 0];
         let indirect_params_buffer = core.allocator.get_buffer(indirect_params_buffer_id);
         core.device
             .upload_to_buffer(indirect_params_buffer, 0, &[indirect_compute_params]);
 
-        let readback_buffer = core.allocator.get_buffer(readback_buffer_id);
-
         let mut timer_query = core
             .timer_query_cache
             .start_timing_draw_call(&core.device, &core.options);
+
+        let readback_buffer = readback_buffer_id.map(|id| core.allocator.get_buffer(id));
 
         let bind_group_0 = core
             .device
@@ -588,15 +685,17 @@ impl RendererD3D11 {
                 compute_pass.dispatch_workgroups(workgroup_count, 1, 1);
             }
 
-            encoder.copy_buffer_to_buffer(
-                &indirect_params_buffer,
-                0,
-                &readback_buffer,
-                0,
-                (FILL_INDIRECT_DRAW_PARAMS_SIZE * size_of::<i32>()) as u64,
-            );
+            if let Some(readback_buffer) = readback_buffer {
+                encoder.copy_buffer_to_buffer(
+                    &indirect_params_buffer,
+                    0,
+                    readback_buffer,
+                    0,
+                    (FILL_INDIRECT_DRAW_PARAMS_SIZE * size_of::<i32>()) as u64,
+                );
+                self.dice_readback.mark_copied();
+            }
         });
-        core.device.end_commands();
 
         core.finish_timing_draw_call(&mut timer_query);
         core.current_timer
@@ -606,50 +705,13 @@ impl RendererD3D11 {
 
         core.stats.drawcall_count += 1;
 
-        let microline_count = {
-            let buffer = core.allocator.get_buffer(readback_buffer_id);
-            let mapped = Arc::new(AtomicBool::new(false));
-            let mapped_clone = mapped.clone();
-            buffer
-                .slice(0..32)
-                .map_async(wgpu::MapMode::Read, move |result| {
-                    if result.is_ok() {
-                        mapped_clone.store(true, Ordering::Release);
-                    }
-                });
-            core.device
-                .device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .unwrap();
-            while !mapped.load(Ordering::Acquire) {
-                core.device
-                    .device
-                    .poll(wgpu::PollType::wait_indefinitely())
-                    .unwrap();
-            }
-            let data = buffer.slice(0..32).get_mapped_range();
-            let count = bytemuck::from_bytes::<[u32; 8]>(&data)
-                [BIN_INDIRECT_DRAW_PARAMS_MICROLINE_COUNT_INDEX];
-            drop(data);
-            buffer.unmap();
-            count
-        };
-
         core.allocator.free_buffer(dice_metadata_buffer_id);
         core.allocator.free_buffer(globals_buffer_id);
-        core.allocator.free_buffer(indirect_params_buffer_id);
-        core.allocator.free_buffer(readback_buffer_id);
 
-        if microline_count > self.allocated_microline_count {
-            self.allocated_microline_count = microline_count.next_power_of_two();
-            core.allocator.free_buffer(microlines_buffer_id);
-            return None;
-        }
-
-        Some(MicrolinesBufferIDsD3D11 {
+        MicrolinesBufferIDsD3D11 {
             buffer_id: microlines_buffer_id,
-            count: microline_count,
-        })
+            indirect_params_buffer_id,
+        }
     }
 
     fn bin_segments(
@@ -659,7 +721,16 @@ impl RendererD3D11 {
         propagate_metadata_buffer_ids: &PropagateMetadataBufferIDsD3D11,
         tiles_d3d11_buffer_id: BufferID,
         z_buffer_id: BufferID,
-    ) -> Option<FillBufferInfoD3D11> {
+    ) -> FillBufferInfoD3D11 {
+        if let Some(fill_count) = self
+            .bin_readback
+            .poll_and_take(core, FILL_INDIRECT_DRAW_PARAMS_INSTANCE_COUNT_INDEX)
+        {
+            if fill_count > self.allocated_fill_count {
+                self.allocated_fill_count = fill_count.next_power_of_two();
+            }
+        }
+
         let bin_pipeline = &self.bin_pipeline;
 
         #[repr(C)]
@@ -670,8 +741,9 @@ impl RendererD3D11 {
             _padding: [i32; 2],
         }
 
+        // Pass allocated capacity as upper bound; actual count is read from bDiceIndirectParams[3].
         let globals = BinGlobals {
-            microline_count: microlines_storage.count as i32,
+            microline_count: self.allocated_microline_count as i32,
             max_fill_count: self.allocated_fill_count as i32,
             _padding: [0, 2],
         };
@@ -684,12 +756,7 @@ impl RendererD3D11 {
             BufferTag("Fill"),
         );
 
-        let z_readback_buffer_id = core.allocator.allocate_buffer::<u32>(
-            &core.device,
-            FILL_INDIRECT_DRAW_PARAMS_SIZE as u64,
-            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            BufferTag("BinZReadback"),
-        );
+        let z_readback_buffer_id = self.bin_readback.prepare_buffer(core, "BinZReadback");
 
         let globals_buffer_id = core.allocator.allocate_buffer::<BinGlobals>(
             &core.device,
@@ -701,6 +768,9 @@ impl RendererD3D11 {
         // Now, get buffers
         let fill_vertex_buffer = core.allocator.get_buffer(fill_vertex_buffer_id);
         let microlines_buffer = core.allocator.get_buffer(microlines_storage.buffer_id);
+        let dice_indirect_params_buffer = core
+            .allocator
+            .get_buffer(microlines_storage.indirect_params_buffer_id);
         let tiles_buffer = core.allocator.get_buffer(tiles_d3d11_buffer_id);
         let propagate_metadata_buffer = core
             .allocator
@@ -710,17 +780,18 @@ impl RendererD3D11 {
             .get_buffer(propagate_metadata_buffer_ids.backdrops);
 
         let z_buffer = core.allocator.get_buffer(z_buffer_id);
-        let indirect_draw_params = [6u32, 0, 0, 0, 0, microlines_storage.count, 0, 0];
+        let indirect_draw_params = [6u32, 0, 0, 0, 0, 0, 0, 0];
         core.device
             .upload_to_buffer::<u32>(&z_buffer, 0, &indirect_draw_params);
 
-        let z_readback_buffer = core.allocator.get_buffer(z_readback_buffer_id);
         let globals_buffer = core.allocator.get_buffer(globals_buffer_id);
         core.device.upload_to_buffer(globals_buffer, 0, &[globals]);
 
         let mut timer_query = core
             .timer_query_cache
             .start_timing_draw_call(&core.device, &core.options);
+
+        let z_readback_buffer = z_readback_buffer_id.map(|id| core.allocator.get_buffer(id));
 
         let bind_group_0 = core
             .device
@@ -765,6 +836,10 @@ impl RendererD3D11 {
                         binding: 5,
                         resource: backdrops_buffer.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: dice_indirect_params_buffer.as_entire_binding(),
+                    },
                 ],
             });
 
@@ -779,14 +854,14 @@ impl RendererD3D11 {
                 compute_pass.set_bind_group(0, &bind_group_0, &[]);
                 compute_pass.set_bind_group(1, &bind_group_1, &[]);
 
-                let workgroup_count =
-                    (microlines_storage.count + BIN_WORKGROUP_SIZE - 1) / BIN_WORKGROUP_SIZE;
-                compute_pass.dispatch_workgroups(workgroup_count, 1, 1);
+                compute_pass.dispatch_workgroups_indirect(dice_indirect_params_buffer, 0);
             }
 
-            encoder.copy_buffer_to_buffer(&z_buffer, 0, &z_readback_buffer, 0, 32);
+            if let Some(z_readback_buffer) = z_readback_buffer {
+                encoder.copy_buffer_to_buffer(&z_buffer, 0, z_readback_buffer, 0, 32);
+                self.bin_readback.mark_copied();
+            }
         });
-        core.device.end_commands();
 
         core.finish_timing_draw_call(&mut timer_query);
         core.current_timer
@@ -796,47 +871,11 @@ impl RendererD3D11 {
 
         core.stats.drawcall_count += 1;
 
-        let fill_count = {
-            let buffer = core.allocator.get_buffer(z_readback_buffer_id);
-            let mapped = Arc::new(AtomicBool::new(false));
-            let mapped_clone = mapped.clone();
-            buffer
-                .slice(0..32)
-                .map_async(wgpu::MapMode::Read, move |result| {
-                    if result.is_ok() {
-                        mapped_clone.store(true, Ordering::Release);
-                    }
-                });
-            core.device
-                .device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .unwrap();
-            while !mapped.load(Ordering::Acquire) {
-                core.device
-                    .device
-                    .poll(wgpu::PollType::wait_indefinitely())
-                    .unwrap();
-            }
-            let data = buffer.slice(0..32).get_mapped_range();
-            let count = bytemuck::from_bytes::<[u32; 8]>(&data)
-                [FILL_INDIRECT_DRAW_PARAMS_INSTANCE_COUNT_INDEX];
-            drop(data);
-            buffer.unmap();
-            count
-        };
-
         core.allocator.free_buffer(globals_buffer_id);
-        core.allocator.free_buffer(z_readback_buffer_id);
 
-        if fill_count > self.allocated_fill_count {
-            self.allocated_fill_count = fill_count.next_power_of_two();
-            core.allocator.free_buffer(fill_vertex_buffer_id);
-            return None;
-        }
-
-        Some(FillBufferInfoD3D11 {
+        FillBufferInfoD3D11 {
             fill_vertex_buffer_id,
-        })
+        }
     }
 
     fn propagate_tiles(
@@ -894,11 +933,6 @@ impl RendererD3D11 {
         let z_buffer = core.allocator.get_buffer(z_buffer_id);
         let z_buffer_size = core.framebuffer_tile_size();
         let tile_area = z_buffer_size.area() as usize;
-        core.device.upload_to_buffer(
-            z_buffer,
-            (FILL_INDIRECT_DRAW_PARAMS_SIZE * size_of::<i32>()) as usize, // Needs this offset
-            &vec![0i32; tile_area],
-        );
 
         let z_readback_buffer = core.allocator.get_buffer(z_readback_buffer_id);
         let first_tile_map_storage_buffer = core.allocator.get_buffer(first_tile_map_buffer_id);
@@ -989,6 +1023,12 @@ impl RendererD3D11 {
             });
 
         core.device.with_encoder(|encoder| {
+            // Zero the z-buffer region on GPU instead of uploading a zeroed Vec from CPU.
+            encoder.clear_buffer(
+                &z_buffer,
+                (FILL_INDIRECT_DRAW_PARAMS_SIZE * size_of::<i32>()) as u64,
+                Some((tile_area * size_of::<i32>()) as u64),
+            );
             {
                 let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Propagate Pass"),
@@ -1007,6 +1047,8 @@ impl RendererD3D11 {
             encoder.copy_buffer_to_buffer(&z_buffer, 0, &z_readback_buffer, 0, 32);
         });
         core.device.end_commands();
+        self.dice_readback.begin_map_if_pending(core);
+        self.bin_readback.begin_map_if_pending(core);
 
         core.finish_timing_draw_call(&mut timer_query);
         core.current_timer
@@ -1486,6 +1528,8 @@ impl RendererD3D11 {
     }
 
     pub(crate) fn end_frame(&mut self, core: &mut RendererCore) {
+        self.dice_readback.begin_map_if_pending(core);
+        self.bin_readback.begin_map_if_pending(core);
         self.free_tile_batch_buffers(core);
     }
 
@@ -1524,7 +1568,7 @@ struct PropagateMetadataBufferIDsD3D11 {
 
 struct MicrolinesBufferIDsD3D11 {
     buffer_id: BufferID,
-    count: u32,
+    indirect_params_buffer_id: BufferID,
 }
 
 #[derive(Clone, Debug)]

@@ -63,7 +63,9 @@ impl TimerQuery {
     fn new(device: &wgpu::Device) -> TimerQuery {
         let gpu = device
             .features()
-            .contains(wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+            .contains(
+                wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
+            )
             .then(|| GpuTimer {
                 query_set: device.create_query_set(&wgpu::QuerySetDescriptor {
                     label: None,
@@ -84,7 +86,11 @@ impl TimerQuery {
                 }),
                 state: Arc::new(AtomicU8::new(0)),
             });
-        TimerQuery { gpu, start_time: None, end_time: None }
+        TimerQuery {
+            gpu,
+            start_time: None,
+            end_time: None,
+        }
     }
 }
 
@@ -437,7 +443,7 @@ impl Device {
                 },
                 depth_slice: None,
             })],
-            depth_stencil_attachment: None, // TODO: Support depth
+            depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
@@ -566,11 +572,17 @@ impl Device {
                 _ => None,
             };
         };
-        if gpu.state.compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        if gpu
+            .state
+            .compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
             let state = gpu.state.clone();
-            gpu.readback_buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-                state.store(if r.is_ok() { 3 } else { 4 }, Ordering::Release);
-            });
+            gpu.readback_buf
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |r| {
+                    state.store(if r.is_ok() { 3 } else { 4 }, Ordering::Release);
+                });
         }
         let _ = self.device.poll(wgpu::PollType::Poll);
         if gpu.state.load(Ordering::Acquire) != 3 {
@@ -582,7 +594,9 @@ impl Device {
         drop(data);
         gpu.readback_buf.unmap();
         gpu.state.store(0, Ordering::Release);
-        Some(Duration::from_nanos((ticks as f64 * self.queue.get_timestamp_period() as f64) as u64))
+        Some(Duration::from_nanos(
+            (ticks as f64 * self.queue.get_timestamp_period() as f64) as u64,
+        ))
     }
 
     pub fn read_pixels(&self, _target: &RenderTarget, _viewport: RectI) -> TextureDataReceiver {
@@ -593,8 +607,10 @@ impl Device {
     pub fn read_texture_pixels(&self, texture: &Texture, viewport: RectI) -> TextureDataReceiver {
         let ox = viewport.origin().x().max(0) as u32;
         let oy = viewport.origin().y().max(0) as u32;
-        let width = (viewport.size().x().max(0) as u32).min((texture.size.x().max(0) as u32).saturating_sub(ox));
-        let height = (viewport.size().y().max(0) as u32).min((texture.size.y().max(0) as u32).saturating_sub(oy));
+        let width = (viewport.size().x().max(0) as u32)
+            .min((texture.size.x().max(0) as u32).saturating_sub(ox));
+        let height = (viewport.size().y().max(0) as u32)
+            .min((texture.size.y().max(0) as u32).saturating_sub(oy));
         let bytes_per_pixel = texture.format.block_copy_size(None).unwrap_or(4);
         if width == 0 || height == 0 {
             return TextureDataReceiver::default();
@@ -621,7 +637,11 @@ impl Device {
                         rows_per_image: Some(height),
                     },
                 },
-                wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
             );
         });
         self.end_commands();
@@ -640,7 +660,9 @@ impl Device {
         };
         let slice = buffer.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         if rx.recv().ok().and_then(|r| r.ok()).is_none() {
             return TextureData::U8(vec![]);
@@ -662,7 +684,9 @@ impl Device {
         resources: &dyn ResourceLoader,
         format: wgpu::TextureFormat,
     ) -> wgpu::RenderPipeline {
-        let source = resources.slurp("shaders/blit.wgsl").expect("Failed to load shader");
+        let source = resources
+            .slurp("shaders/blit.wgsl")
+            .expect("Failed to load shader");
 
         let module = self
             .device
@@ -710,13 +734,13 @@ impl Device {
                 ],
             });
 
-        let pipeline_layout =
-            self.device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("Blit Layout"),
-                    bind_group_layouts: &[Some(&bgl0), Some(&bgl1)],
-                    immediate_size: 0,
-                });
+        let pipeline_layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Blit Layout"),
+                bind_group_layouts: &[Some(&bgl0), Some(&bgl1)],
+                immediate_size: 0,
+            });
 
         self.device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1918,6 +1942,17 @@ impl Device {
                                 visibility: wgpu::ShaderStages::COMPUTE,
                                 ty: wgpu::BindingType::Buffer {
                                     ty: wgpu::BufferBindingType::Storage { read_only: false },
+                                    has_dynamic_offset: false,
+                                    min_binding_size: None,
+                                },
+                                count: None,
+                            },
+                            // bDiceIndirectParams (read-only) for GPU-side microline count
+                            wgpu::BindGroupLayoutEntry {
+                                binding: 6,
+                                visibility: wgpu::ShaderStages::COMPUTE,
+                                ty: wgpu::BindingType::Buffer {
+                                    ty: wgpu::BufferBindingType::Storage { read_only: true },
                                     has_dynamic_offset: false,
                                     min_binding_size: None,
                                 },

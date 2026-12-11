@@ -16,10 +16,10 @@ struct DiceUniform {
 @group(0) @binding(0) var<uniform> uUniform0: DiceUniform;
 
 struct ComputeIndirectParams {
-    // [0]: number of x workgroups (actually not used)
-    // [1]: number of y workgroups (always 1) (actually not used)
-    // [2]: number of z workgroups (always 1) (actually not used)
-    // [3]: number of output microlines
+    // [0]: number of x workgroups for bin's dispatch_workgroups_indirect
+    // [1]: number of y workgroups (always 1)
+    // [2]: number of z workgroups (always 1)
+    // [3]: number of output microlines (read directly by bin.wgsl)
     iComputeIndirectParams: array<atomic<u32>>,
 };
 @group(1) @binding(0) var<storage, read_write> bComputeIndirectParams: ComputeIndirectParams;
@@ -223,12 +223,17 @@ fn cs_main(
     let segmentCount = max(i32(ceil(segmentCountF)), 1);
 
     // Update microline_count in the indirect_compute_params.
-    // 修复点：将原子累加操作一比一对应转换到 WebGPU 规范中的存储原子操作
     let firstOutputMicrolineIndex = atomicAdd(&bComputeIndirectParams.iComputeIndirectParams[BIN_INDIRECT_DRAW_PARAMS_MICROLINE_COUNT_INDEX], u32(segmentCount));
+
+    // Populate workgroup_x ([0]) for bin's dispatch_workgroups_indirect without CPU readback.
+    // Clamp to uMaxMicrolineCount so bin does not dispatch workgroups for truncated microlines.
+    let clampedMicrolineEnd = min(firstOutputMicrolineIndex + u32(segmentCount), u32(uUniform0.uMaxMicrolineCount));
+    let neededWorkgroups = (clampedMicrolineEnd + BIN_WORKGROUP_SIZE - 1u) / BIN_WORKGROUP_SIZE;
+    atomicMax(&bComputeIndirectParams.iComputeIndirectParams[0], neededWorkgroups);
 
     // On-path t of the previous point.
     var prevT = 0.0;
-    // CHY: Real coordinates of the previous point.
+    // Real coordinates of the previous point.
     var prevPoint = baseline.xy;
 
     // Do the cut.
